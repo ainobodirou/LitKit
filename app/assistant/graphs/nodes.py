@@ -22,7 +22,7 @@ from app.assistant.graphs.orchestrator_state import (
 )
 from app.assistant.graphs.sub_state import SubgraphState
 from app.assistant.prompts import CONTEXT_DISTILLATION_PROMPT, RETRIEVAL_DECISION_PROMPT
-from app.context.models import ContextSource, TaskType
+from app.context.models.context import ContextSource, TaskType
 from app.llm.types import ModelRole
 
 SOFT_TOKEN_BUDGET = 5_000

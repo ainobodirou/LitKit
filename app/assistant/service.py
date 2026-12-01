@@ -1,6 +1,6 @@
 from app.context.resolver import ContextResolver
 from app.assistant.dispatcher import WorkflowDispatcher
-from app.context.models import RoutingContext, ContextPacket
+from app.context.models.context import RoutingContext, ContextPacket
 
 ## Assistant Service - routing of context packets and request into agent workflow and respond.
 class AssistantService:

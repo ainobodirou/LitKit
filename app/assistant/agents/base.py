@@ -1,5 +1,5 @@
 from typing import Protocol
-from app.context.models import ContextPacket
+from app.context.models.context import ContextPacket
 
 class WorkflowAgent(Protocol):
     async def run(self, packet: ContextPacket) -> str:

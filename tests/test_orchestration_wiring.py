@@ -10,7 +10,7 @@ from app.assistant.graphs.child_factory import ChildFactory
 from app.assistant.graphs.sub_state import SubgraphState
 from app.assistant.prompts import CALENDAR_PROMPT, FALLBACK_PROMPT
 from app.config import Settings
-from app.context.models import TaskType
+from app.context.models.context import TaskType
 from app.llm.types import ModelRole
 
 

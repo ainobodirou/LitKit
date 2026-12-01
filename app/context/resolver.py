@@ -1,4 +1,4 @@
-from app.context.models import (ContextPlan, 
+from app.context.models.context import (ContextPlan, 
                                 ContextSource,
                                 TaskContextPolicy,
                                 ApprovedContextPlan, 

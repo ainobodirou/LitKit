@@ -3,7 +3,7 @@ from typing import Literal, NotRequired, TypedDict
 
 from langchain_core.messages import ToolCall, ToolMessage
 
-from app.context.models import ContextPacket, ContextSource
+from app.context.models.context import ContextPacket, ContextSource
 from app.llm.models import AssistantModels
 
 

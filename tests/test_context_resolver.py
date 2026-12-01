@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from app.context.models import(
+from app.context.models.context import(
     ContextPlan,
     RoutingContext,
     ApprovedContextPlan,

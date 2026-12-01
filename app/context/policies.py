@@ -1,4 +1,4 @@
-from app.context.models import (
+from app.context.models.context import (
     ContextSource,
     TaskContextPolicy,
     TaskType

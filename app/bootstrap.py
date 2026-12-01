@@ -25,7 +25,7 @@ from app.llm.embeddings import TextEmbeddingService
 from app.llm.types import ModelRole
 from app.mcp.client import create_mcp_client
 
-from app.context.models import TaskType
+from app.context.models.context import TaskType
 from app.context.resolver import ContextResolver
 from app.context.policies import TASK_POLICIES
 

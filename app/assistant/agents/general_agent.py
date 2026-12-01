@@ -1,7 +1,7 @@
 from langchain.agents import create_agent
 from langchain_core.messages import HumanMessage
 from langchain_core.language_models import BaseChatModel
-from app.context.models import ContextPacket
+from app.context.models.context import ContextPacket
 
 ## Fallback Agents 
 

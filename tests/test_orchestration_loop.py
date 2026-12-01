@@ -14,7 +14,7 @@ from app.assistant.graphs.nodes import OrchestrationNodes, TaskConfiguration
 from app.assistant.graphs.orchestrator_state import EvaluationDecision
 from app.assistant.graphs.sub_state import SubgraphState
 from app.assistant.graphs.workflow import build_orchestrator_graph
-from app.context.models import ContextPacket, TaskType
+from app.context.models.context import ContextPacket, TaskType
 from app.llm.models import AssistantModels
 from app.llm.types import ModelRole
 

@@ -1,5 +1,5 @@
 from collections.abc import Callable, Mapping
-from app.context.models import ContextPacket, TaskType
+from app.context.models.context import ContextPacket, TaskType
 from app.assistant.agents.base import WorkflowAgent
 
 

@@ -1,5 +1,5 @@
 from typing import Protocol
-from app.context.models import Memory
+from app.context.models.context import Memory
 
 
 class MemoryRepo(Protocol):

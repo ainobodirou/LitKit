@@ -10,7 +10,7 @@ from pydantic import SecretStr, ValidationError
 from app.assistant.graphs.child_factory import ChildFactory
 from app.assistant.graphs.nodes import OrchestrationNodes
 from app.assistant.graphs.orchestrator_state import PreparedContext, RetrievedContext
-from app.context.models import ContextPacket, ContextPlan, ContextSource, RoutingContext, TaskType
+from app.context.models.context import ContextPacket, ContextPlan, ContextSource, RoutingContext, TaskType
 from app.context.policies import TASK_POLICIES
 from app.context.resolver import ContextResolver
 from app.llm.models import AssistantModels, create_assistant_models
