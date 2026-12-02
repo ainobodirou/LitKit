@@ -1,26 +1,26 @@
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 
 from langchain_core.tools import BaseTool
-from langchain_mcp_adapters.tools import load_mcp_tools
+from langchain_openai import ChatOpenAI
 
-from app.assistant.graphs.child_factory import ChildFactory
-from app.assistant.graphs.models import TaskConfiguration
-from app.assistant.graphs.nodes import OrchestrationNodes, OutcomeEvaluator
-from app.assistant.graphs.workflow import build_orchestrator_graph
+from app.assistant.childfactory import ChildFactory
+from app.assistant.models.graph import TaskConfiguration
+from app.assistant.graph.nodes import OrchestrationNodes, OutcomeEvaluator
+from app.assistant.graph.workflow import build_orchestrator_graph
 from app.assistant.prompts import CALENDAR_PROMPT, FALLBACK_PROMPT
-from app.assistant.service import AssistantService
+from app.assistant.AssistantService import AssistantService
 
 from app.telegram.service import TelegramBotService
 from app.telegram.app import create_application
 
 from app.config import Settings
-from app.llm.models import create_assistant_models
 from app.llm.embeddings import TextEmbeddingService
+from app.llm.litellm_client import LiteLLMClient
 from app.llm.structured_router import StructuredRequestRouter
-from app.llm.types import ModelRole
-from app.mcp.client import create_mcp_client
+from app.mcp.client import create_mcp_client, open_mcp_tools
 from app.mcp.tools import CALENDAR_TOOLS
 
 from app.context.models.context import TaskType
@@ -39,24 +39,33 @@ class Runtime:
     telegram_transport: TelegramBotService
     database: DuckDBDatabase
     orchestration_nodes: OrchestrationNodes
+    litellm_client: LiteLLMClient
     # Create model clients, assistant service, telegram application and transport
 
     async def close(self) -> None:
         try:
             await self.telegram_transport.stop()
         finally:
-            self.database.close()
+            try:
+                await self.litellm_client.aclose()
+            finally:
+                self.database.close()
 
 
 def create_runtime(settings: Settings, *, evaluator: OutcomeEvaluator) -> Runtime:
 
-    models = create_assistant_models(settings)
     mcp_client = create_mcp_client(settings)
-
-    @asynccontextmanager
-    async def open_calendar_tools() -> AsyncIterator[Sequence[BaseTool]]:
-        async with mcp_client.session("calendar") as session:
-            yield await load_mcp_tools(session)
+    litellm_client = LiteLLMClient(settings)
+    model = ChatOpenAI(
+        base_url=settings.litellm_base_url,
+        api_key=settings.litellm_api_key.get_secret_value(),
+        http_async_client=litellm_client,
+        model="orchestrator",
+        temperature=settings.assistant_temp,
+        timeout=litellm_client.timeout,
+        max_retries=0,
+        use_responses_api=False,
+    )
 
     @asynccontextmanager
     async def open_chat_tools() -> AsyncIterator[Sequence[BaseTool]]:
@@ -64,24 +73,33 @@ def create_runtime(settings: Settings, *, evaluator: OutcomeEvaluator) -> Runtim
 
     task_registry = {
         TaskType.CALENDAR: TaskConfiguration(
-            model_role=ModelRole.SPECIALIST,
+            model=model,
+            child_alias="child",
+            review_alias="orchestrator",
+            distiller_alias="distiller",
+            child_temperature=settings.specialist_temp,
+            distiller_temperature=settings.specialist_temp,
             system_prompt=CALENDAR_PROMPT,
-            open_tools=open_calendar_tools,
+            open_tools=partial(
+                open_mcp_tools, mcp_client, "calendar", approved_tool_ids=CALENDAR_TOOLS
+            ),
             approved_tool_ids=CALENDAR_TOOLS,
         ),
         TaskType.GENERAL_CHAT: TaskConfiguration(
-            model_role=ModelRole.SUPERVISOR,
+            model=model,
+            child_alias="child",
+            review_alias="orchestrator",
+            distiller_alias="distiller",
+            child_temperature=settings.assistant_temp,
+            distiller_temperature=settings.specialist_temp,
             system_prompt=FALLBACK_PROMPT,
             open_tools=open_chat_tools,
             approved_tool_ids=(),
         ),
     }
     policies = policies_for_tasks(task_registry.keys())
-    router = StructuredRequestRouter(models.orchestrator, registered_tasks=task_registry.keys())
-    orchestration_nodes = OrchestrationNodes(
-        task_registry=task_registry,
-        child_factory=ChildFactory(),
-    )
+    router = StructuredRequestRouter(model, registered_tasks=task_registry.keys())
+    orchestration_nodes = OrchestrationNodes(child_factory=ChildFactory())
     orchestrator = build_orchestrator_graph(orchestration_nodes, evaluator=evaluator)
 
     embedding_service = TextEmbeddingService()
@@ -96,7 +114,6 @@ def create_runtime(settings: Settings, *, evaluator: OutcomeEvaluator) -> Runtim
     assistant_service = AssistantService(
         context_resolver=context_resolver,
         orchestrator=orchestrator,
-        models=models,
         task_registry=task_registry,
     )
 
@@ -115,6 +132,7 @@ def create_runtime(settings: Settings, *, evaluator: OutcomeEvaluator) -> Runtim
         telegram_transport=telegram_transport,
         database=database,
         orchestration_nodes=orchestration_nodes,
+        litellm_client=litellm_client,
     )
 
 

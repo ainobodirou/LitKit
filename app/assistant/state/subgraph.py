@@ -1,6 +1,6 @@
 from langchain.agents import AgentState
 
-from app.assistant.graphs.orchestrator_state import PreparedContext
+from app.assistant.state.orchestrator import PreparedContext
 
 class SubgraphState(AgentState):
     task_context: PreparedContext

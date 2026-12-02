@@ -8,7 +8,7 @@ from telegram.ext import (
     filters,
 )
 
-from app.assistant.service import AssistantService
+from app.assistant.AssistantService import AssistantService
 from app.telegram.handlers import (
     create_start_handler,
     create_text_handler,

@@ -1,26 +1,25 @@
 import json
 from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, replace
 from typing import Literal, Protocol
 
-from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolCall, ToolMessage
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
 from pydantic import BaseModel
 
-from app.assistant.graphs.IOrchestrationGraph import IOrchestrationGraph
-from app.assistant.graphs.child_factory import ChildFactory
-from app.assistant.graphs.models import TaskConfiguration
-from app.assistant.graphs.orchestrator_state import (
+from app.assistant.state.subgraph import SubgraphState
+from app.assistant.graph.interfaceGraph import IOrchestrationGraph
+from app.assistant.childfactory import ChildFactory
+from app.assistant.models.graph import TaskConfiguration
+from app.assistant.state.orchestrator import (
     ChildOutcome,
     EvaluationDecision,
     OrchestratorState,
     PreparedContext,
     RetrievedContext,
 )
-from app.assistant.graphs.sub_state import SubgraphState
 from app.assistant.prompts import CONTEXT_DISTILLATION_PROMPT, RETRIEVAL_DECISION_PROMPT
 from app.context.models.context import ContextSource, TaskType
 
@@ -45,7 +44,7 @@ def exceeds_budget(context: PreparedContext) -> bool:
 
 
 async def _compact_text(
-    model: BaseChatModel,
+    configuration: TaskConfiguration,
     context: PreparedContext,
     target: Literal["retrieved_context.text", "current_request"],
     original: str,
@@ -54,11 +53,13 @@ async def _compact_text(
         {"target": target, "context": asdict(context)},
         ensure_ascii=False,
     )
-    response = await model.ainvoke(
+    response = await configuration.model.ainvoke(
         [
             SystemMessage(content=CONTEXT_DISTILLATION_PROMPT),
             HumanMessage(content=payload),
-        ]
+        ],
+        model=configuration.distiller_alias,
+        temperature=configuration.distiller_temperature,
     )
     compacted = response.text.strip()
     if compacted and len(compacted.encode("utf-8")) < len(original.encode("utf-8")):
@@ -127,10 +128,8 @@ class OrchestrationNodes(IOrchestrationGraph):
     def __init__(
         self,
         *,
-        task_registry: Mapping[TaskType, TaskConfiguration],
         child_factory: ChildFactory,
     ) -> None:
-        self._task_registry = dict(task_registry)
         self._child_factory = child_factory
 
     ##(Optional LLM reasoning step) Review the context packet, enrich or skip based on model response
@@ -140,7 +139,8 @@ class OrchestrationNodes(IOrchestrationGraph):
         if not allowed_resources:
             return {}
 
-        model = state["models"].orchestrator.with_structured_output(
+        configuration = state["configuration"]
+        model = configuration.model.with_structured_output(
             RetrievalDecision,
             method="function_calling",
         )
@@ -157,7 +157,8 @@ class OrchestrationNodes(IOrchestrationGraph):
                         ensure_ascii=False,
                     )
                 ),
-            ]
+            ],
+            model=configuration.review_alias,
         )
         decision = RetrievalDecision.model_validate(response)
         if decision.action == "skip":
@@ -185,28 +186,28 @@ class OrchestrationNodes(IOrchestrationGraph):
     
     async def distill_context(self, state: OrchestratorState) -> dict[str, object]:
         packet = state["ctx_packet"]
+        configuration = state["configuration"]
         retrieved = state.get("retrieved_context")
         prepared = PreparedContext(
             current_request=packet.current_request,
             retrieved_context=retrieved,
             feedback=state.get("feedback"),
-            tool_ids=tuple(state.get("tools", ())),
+            tool_ids=configuration.approved_tool_ids,
             recent_messages=packet.recent_messages,
             memory_texts=tuple(memory.content for memory in packet.memories),
         )
         if not exceeds_budget(prepared):
             return {"prepared_context": prepared}
 
-        model = state["models"].distiller
         if retrieved and retrieved.text:
             compacted = await _compact_text(
-                model, prepared, "retrieved_context.text", retrieved.text
+                configuration, prepared, "retrieved_context.text", retrieved.text
             )
             prepared = replace(prepared, retrieved_context=replace(retrieved, text=compacted))
 
         if exceeds_budget(prepared):
             compacted = await _compact_text(
-                model, prepared, "current_request", prepared.current_request
+                configuration, prepared, "current_request", prepared.current_request
             )
             prepared = replace(prepared, current_request=compacted)
 
@@ -214,20 +215,10 @@ class OrchestrationNodes(IOrchestrationGraph):
 
     @asynccontextmanager
     async def create_child(
-        self, state: OrchestratorState
+        self, configuration: TaskConfiguration
     ) -> AsyncIterator[CompiledStateGraph]:
-        task_type = state["ctx_packet"].task_type
-        configuration = self._task_registry[task_type]
-        model = getattr(state["models"], configuration.model_role.value)
-        approved_tools = set(state["tools"]).intersection(configuration.approved_tool_ids)
-        tool_scope = configuration.open_tools() if approved_tools else nullcontext(())
-        async with tool_scope as tools:
-            yield self._child_factory.build(
-                model=model,
-                tools=[tool for tool in tools if tool.name in approved_tools],
-                system_prompt=configuration.system_prompt,
-                state_schema=SubgraphState,
-            )
+        async with configuration.open_tools() as tools:
+            yield self._child_factory.build(configuration, tools=tools)
 
     async def execute_subgraph(
         self, state: OrchestratorState, runtime: Runtime[AttemptRuntime]

@@ -2,11 +2,10 @@ from collections.abc import Mapping
 
 from langgraph.graph.state import CompiledStateGraph
 
-from app.assistant.graphs.models import TaskConfiguration
-from app.assistant.graphs.orchestrator_state import OrchestratorState
+from app.assistant.models.graph import TaskConfiguration
+from app.assistant.state.orchestrator import OrchestratorState
 from app.context.models.context import RoutingContext, TaskType
 from app.context.resolver import ContextResolver
-from app.llm.models import AssistantModels
 
 
 class AssistantService:
@@ -15,12 +14,10 @@ class AssistantService:
         *,
         context_resolver: ContextResolver,
         orchestrator: CompiledStateGraph,
-        models: AssistantModels,
         task_registry: Mapping[TaskType, TaskConfiguration],
     ) -> None:
         self._context_resolver = context_resolver
         self._orchestrator = orchestrator
-        self._models = models
         self._task_registry = dict(task_registry)
 
     async def respond(
@@ -37,8 +34,7 @@ class AssistantService:
         configuration = self._task_registry[packet.task_type]
         state: OrchestratorState = {
             "ctx_packet": packet,
-            "models": self._models,
-            "tools": list(configuration.approved_tool_ids),
+            "configuration": configuration,
             "feedback": None,
             "max_attempts": 2,
         }

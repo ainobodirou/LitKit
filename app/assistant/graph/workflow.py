@@ -3,9 +3,9 @@ from typing import Literal
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from app.assistant.graphs.IOrchestrationGraph import IOrchestrationGraph
-from app.assistant.graphs.nodes import AttemptRuntime, OutcomeEvaluator
-from app.assistant.graphs.orchestrator_state import OrchestratorState
+from app.assistant.graph.interfaceGraph import IOrchestrationGraph
+from app.assistant.graph.nodes import AttemptRuntime, OutcomeEvaluator
+from app.assistant.state.orchestrator import OrchestratorState
 
 
 def build_orchestrator_graph(
@@ -31,7 +31,7 @@ def build_orchestrator_graph(
                 "reply": "I couldn't start the task because no attempts were available.",
             }
 
-        async with nodes.create_child(state) as child:
+        async with nodes.create_child(state["configuration"]) as child:
             result = await loop.ainvoke(state, context=AttemptRuntime(child, evaluator))
 
         return {

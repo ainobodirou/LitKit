@@ -5,7 +5,7 @@ from telegram import Update
 from telegram.constants import ChatAction
 from telegram.ext import ContextTypes
 
-from app.assistant.service import AssistantService 
+from app.assistant.AssistantService import AssistantService
 
 logger = logging.getLogger(__name__)
 

@@ -7,9 +7,9 @@ if TYPE_CHECKING:
     from langgraph.graph.state import CompiledStateGraph
     from langgraph.runtime import Runtime
 
-    from app.assistant.graphs.nodes import AttemptRuntime
-    from app.assistant.graphs.orchestrator_state import OrchestratorState
-
+    from app.assistant.graph.nodes import AttemptRuntime
+    from app.assistant.models.graph import TaskConfiguration
+    from app.assistant.state.orchestrator import OrchestratorState
 
 class IOrchestrationGraph(Protocol):
     """Node contracts for the parent orchestration graph.
@@ -26,7 +26,7 @@ class IOrchestrationGraph(Protocol):
         ...
 
     def create_child(
-        self, state: OrchestratorState
+        self, configuration: TaskConfiguration
     ) -> AbstractAsyncContextManager[CompiledStateGraph]:
         """Open the task's tools and build a child for the duration of the loop."""
         ...
