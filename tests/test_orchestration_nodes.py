@@ -1,5 +1,6 @@
 import json
 from dataclasses import asdict
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -10,7 +11,7 @@ from pydantic import SecretStr, ValidationError
 from app.assistant.graphs.child_factory import ChildFactory
 from app.assistant.graphs.nodes import OrchestrationNodes
 from app.assistant.graphs.orchestrator_state import PreparedContext, RetrievedContext
-from app.context.models.context import ContextPacket, ContextPlan, ContextSource, RoutingContext, TaskType
+from app.context.models.context import ContextPacket, ContextPlan, ContextSource, Memory, RoutingContext, TaskType
 from app.context.policies import TASK_POLICIES
 from app.context.resolver import ContextResolver
 from app.llm.models import AssistantModels, create_assistant_models
@@ -141,7 +142,7 @@ async def test_review_propagates_errors(nodes, state, failure_at):
 @pytest.mark.parametrize("extra_bytes", [0, 1])
 async def test_distill_budget_boundary_uses_utf8_bytes(nodes, state, extra_bytes):
     empty = json.dumps(
-        asdict(PreparedContext("", None, None, ())),
+        asdict(PreparedContext("", None, None, (), recent_messages=state["ctx_packet"].recent_messages)),
         ensure_ascii=False,
         separators=(",", ":"),
     )
@@ -155,7 +156,11 @@ async def test_distill_budget_boundary_uses_utf8_bytes(nodes, state, extra_bytes
 
     assert distiller.ainvoke.await_count == extra_bytes
     expected = "Compact request" if extra_bytes else original
-    assert update == {"prepared_context": PreparedContext(expected, None, None, ())}
+    assert update == {
+        "prepared_context": PreparedContext(
+            expected, None, None, (), recent_messages=state["ctx_packet"].recent_messages
+        )
+    }
     assert state["ctx_packet"].current_request == original
 
 
@@ -182,6 +187,7 @@ async def test_distill_summarizes_retrieval_before_request(nodes, state, needs_r
             RetrievedContext(retrieved.source, retrieved.query, "The user prefers 10:00."),
             "Include the time.",
             ("create-event",),
+            recent_messages=packet.recent_messages,
         )
     }
     targets = [
@@ -205,20 +211,39 @@ async def test_distill_returns_prepared_context_when_still_above_soft_budget(nod
     update = await nodes.distill_context(state)
 
     assert update == {
-        "prepared_context": PreparedContext("Schedule the check-in.", None, feedback, ())
+        "prepared_context": PreparedContext(
+            "Schedule the check-in.",
+            None,
+            feedback,
+            (),
+            recent_messages=state["ctx_packet"].recent_messages,
+        )
     }
     state["models"].distiller.ainvoke.assert_awaited_once()
 
 
 @pytest.mark.asyncio
+async def test_distill_accounts_for_approved_memory_text_in_budget(nodes, state):
+    packet = state["ctx_packet"]
+    memory_text = "A stored preference. " * 2_000
+    packet.memories = (Memory("memory-1", memory_text, "preference", datetime.now(timezone.utc)),)
+    distiller = state["models"].distiller
+    distiller.ainvoke.return_value = AIMessage(content="Schedule the check-in.")
+
+    update = await nodes.distill_context(state)
+
+    distiller.ainvoke.assert_awaited_once()
+    preparation = update["prepared_context"]
+    assert preparation.current_request == "Schedule the check-in."
+    assert preparation.memory_texts == (memory_text,)
+
+
+@pytest.mark.asyncio
 async def test_resolver_uses_task_policy_scope_even_without_initial_retrieval(state):
-    planner_model = Mock()
-    planner_model.with_structured_output.return_value.ainvoke = AsyncMock(
-        return_value=ContextPlan(task_type=TaskType.CALENDAR, sources=())
-    )
+    router = Mock(route=AsyncMock(return_value=ContextPlan(task_type=TaskType.CALENDAR, sources=())))
     repo = Mock()
     resolver = ContextResolver(
-        planner_model=planner_model,
+        router=router,
         embedding_service=Mock(),
         policies=TASK_POLICIES,
         memory_repo=repo,
@@ -226,6 +251,7 @@ async def test_resolver_uses_task_policy_scope_even_without_initial_retrieval(st
 
     packet = await resolver.resolve(RoutingContext(current_request="Check my calendar."))
 
+    assert packet is not None
     assert packet.allowed_resources == TASK_POLICIES[TaskType.CALENDAR].allowed_sources
     assert packet.memories == ()
     repo.find_relevant.assert_not_called()

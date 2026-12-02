@@ -1,29 +1,28 @@
+from collections.abc import Mapping
+
+from langgraph.graph.state import CompiledStateGraph
+
+from app.assistant.graphs.models import TaskConfiguration
+from app.assistant.graphs.orchestrator_state import OrchestratorState
+from app.context.models.context import RoutingContext, TaskType
 from app.context.resolver import ContextResolver
-from app.assistant.dispatcher import WorkflowDispatcher
-from app.context.models.context import RoutingContext, ContextPacket
+from app.llm.models import AssistantModels
 
-## Assistant Service - routing of context packets and request into agent workflow and respond.
+
 class AssistantService:
-    def __init__ (self,
-                   *,
-                   context_resolver: ContextResolver,
-                   dispatcher: WorkflowDispatcher,
-                   ) -> None:
+    def __init__(
+        self,
+        *,
+        context_resolver: ContextResolver,
+        orchestrator: CompiledStateGraph,
+        models: AssistantModels,
+        task_registry: Mapping[TaskType, TaskConfiguration],
+    ) -> None:
         self._context_resolver = context_resolver
-        self._dispatcher = dispatcher
+        self._orchestrator = orchestrator
+        self._models = models
+        self._task_registry = dict(task_registry)
 
-
-    ## Resolve request into ContextPacket ## 
-    async def _context_route(self, *, user_id, conversation_id: str, text: str,) -> ContextPacket:
-        routing_context = RoutingContext(current_request=text)
-        return await self._context_resolver.resolve(routing_context)
-
-    ## Dispatch ContextPacket into appropriate workflow ## 
-    async def _packet_dispatch(self, *, user_id: str, conversation_id: str, text: str,) -> str:
-        packet = await self._context_route(user_id=user_id, conversation_id=conversation_id,text=text)
-        return await self._dispatcher.dispatch(packet)
-
-    ## Request gateway method - receive, dispatch, respond ##
     async def respond(
         self,
         *,
@@ -31,10 +30,17 @@ class AssistantService:
         conversation_id: str,
         text: str,
     ) -> str:
-        return await self._packet_dispatch(
-            user_id=user_id,
-            conversation_id=conversation_id,
-            text=text,
-        )
+        packet = await self._context_resolver.resolve(RoutingContext(current_request=text))
+        if packet is None:
+            return "Could you clarify what you'd like me to do?"
 
- 
+        configuration = self._task_registry[packet.task_type]
+        state: OrchestratorState = {
+            "ctx_packet": packet,
+            "models": self._models,
+            "tools": list(configuration.approved_tool_ids),
+            "feedback": None,
+            "max_attempts": 2,
+        }
+        result = await self._orchestrator.ainvoke(state)
+        return result["reply"]

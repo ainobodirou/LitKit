@@ -61,6 +61,10 @@ class ContextPlan(BaseModel):
     sources: tuple[ContextSource, ...]
 
 
+class RoutingDecision(BaseModel):
+    plan: ContextPlan | None
+
+
 class ContextPacket(BaseModel):
     task_type: TaskType
     recent_messages: tuple[RecentMessage, ...]

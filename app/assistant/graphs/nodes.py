@@ -1,18 +1,18 @@
 import json
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from typing import Literal, Protocol
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolCall, ToolMessage
-from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
 from pydantic import BaseModel
 
 from app.assistant.graphs.IOrchestrationGraph import IOrchestrationGraph
 from app.assistant.graphs.child_factory import ChildFactory
+from app.assistant.graphs.models import TaskConfiguration
 from app.assistant.graphs.orchestrator_state import (
     ChildOutcome,
     EvaluationDecision,
@@ -23,7 +23,6 @@ from app.assistant.graphs.orchestrator_state import (
 from app.assistant.graphs.sub_state import SubgraphState
 from app.assistant.prompts import CONTEXT_DISTILLATION_PROMPT, RETRIEVAL_DECISION_PROMPT
 from app.context.models.context import ContextSource, TaskType
-from app.llm.types import ModelRole
 
 SOFT_TOKEN_BUDGET = 5_000
 ESTIMATED_BYTES_PER_TOKEN = 4
@@ -65,13 +64,6 @@ async def _compact_text(
     if compacted and len(compacted.encode("utf-8")) < len(original.encode("utf-8")):
         return compacted
     return original
-
-
-@dataclass(frozen=True)
-class TaskConfiguration:
-    model_role: ModelRole
-    system_prompt: str
-    open_tools: Callable[[], AbstractAsyncContextManager[Sequence[BaseTool]]]
 
 
 class OutcomeEvaluator(Protocol):
@@ -192,12 +184,15 @@ class OrchestrationNodes(IOrchestrationGraph):
     ## On soft budget violation - compact the current request aswell
     
     async def distill_context(self, state: OrchestratorState) -> dict[str, object]:
+        packet = state["ctx_packet"]
         retrieved = state.get("retrieved_context")
         prepared = PreparedContext(
-            current_request=state["ctx_packet"].current_request,
+            current_request=packet.current_request,
             retrieved_context=retrieved,
             feedback=state.get("feedback"),
             tool_ids=tuple(state.get("tools", ())),
+            recent_messages=packet.recent_messages,
+            memory_texts=tuple(memory.content for memory in packet.memories),
         )
         if not exceeds_budget(prepared):
             return {"prepared_context": prepared}
@@ -224,7 +219,7 @@ class OrchestrationNodes(IOrchestrationGraph):
         task_type = state["ctx_packet"].task_type
         configuration = self._task_registry[task_type]
         model = getattr(state["models"], configuration.model_role.value)
-        approved_tools = set(state["tools"])
+        approved_tools = set(state["tools"]).intersection(configuration.approved_tool_ids)
         tool_scope = configuration.open_tools() if approved_tools else nullcontext(())
         async with tool_scope as tools:
             yield self._child_factory.build(
@@ -239,6 +234,14 @@ class OrchestrationNodes(IOrchestrationGraph):
     ) -> dict[str, object]:
         prepared = replace(state["prepared_context"], feedback=state.get("feedback"))
         sections = [f"User request:\n{prepared.current_request}"]
+        if prepared.recent_messages:
+            history = "\n".join(
+                f"{message['role']}: {message['text']}" for message in prepared.recent_messages
+            )
+            sections.append(f"Recent messages:\n{history}")
+        if prepared.memory_texts:
+            memories = "\n".join(prepared.memory_texts)
+            sections.append(f"Relevant memories:\n{memories}")
         if prepared.retrieved_context:
             sections.append(f"Retrieved context:\n{prepared.retrieved_context.text}")
         previous = state.get("outcome")

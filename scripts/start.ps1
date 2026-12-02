@@ -176,5 +176,5 @@ if ($Reload) {
     $uvicornArguments += "--reload"
 }
 
-Write-Host "Starting LitKit..."
+Write-Host "Starting LitKit health endpoint. Telegram polling is deferred."
 & $pythonPath @uvicornArguments

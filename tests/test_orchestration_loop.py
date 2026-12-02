@@ -10,7 +10,8 @@ from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.assistant.graphs.child_factory import ChildFactory
-from app.assistant.graphs.nodes import OrchestrationNodes, TaskConfiguration
+from app.assistant.graphs.models import TaskConfiguration
+from app.assistant.graphs.nodes import OrchestrationNodes
 from app.assistant.graphs.orchestrator_state import EvaluationDecision
 from app.assistant.graphs.sub_state import SubgraphState
 from app.assistant.graphs.workflow import build_orchestrator_graph
@@ -39,8 +40,7 @@ def run_setup():
             events.append("closed")
 
     async def invoke_child(child_input):
-        if state["tools"]:
-            assert events[0] == "opened" and "closed" not in events
+        assert "closed" not in events
         inputs.append(child_input)
         events.append("executed")
         reply = f"Candidate {len(inputs)}"
@@ -53,7 +53,7 @@ def run_setup():
     nodes = OrchestrationNodes(
         task_registry={
             TaskType.CALENDAR: TaskConfiguration(
-                ModelRole.SPECIALIST, "Calendar workflow", open_tools
+                ModelRole.SPECIALIST, "Calendar workflow", open_tools, ("list-events", "create-event")
             )
         },
         child_factory=factory,
@@ -129,7 +129,7 @@ async def test_child_factory_puts_feedback_in_model_messages_once(run_setup):
     nodes = OrchestrationNodes(
         task_registry={
             TaskType.CALENDAR: TaskConfiguration(
-                ModelRole.SPECIALIST, "Calendar workflow", open_tools
+                ModelRole.SPECIALIST, "Calendar workflow", open_tools, ()
             )
         },
         child_factory=ChildFactory(),
@@ -196,9 +196,10 @@ async def test_zero_budget_never_builds_a_child(run_setup):
 
 
 @pytest.mark.asyncio
-async def test_empty_tool_list_runs_child_without_opening_calendar(run_setup):
+@pytest.mark.parametrize("tools", [[], ["get-freebusy"]])
+async def test_child_skips_calendar_session_when_no_tools_are_approved(run_setup, tools):
     state, nodes, evaluator, factory, _, events, _ = run_setup
-    state["tools"] = []
+    state["tools"] = tools
     evaluator.evaluate.return_value = EvaluationDecision("accept")
 
     result = await build_orchestrator_graph(nodes, evaluator=evaluator).ainvoke(state)

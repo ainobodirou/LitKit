@@ -3,7 +3,7 @@ from typing import Literal, NotRequired, TypedDict
 
 from langchain_core.messages import ToolCall, ToolMessage
 
-from app.context.models.context import ContextPacket, ContextSource
+from app.context.models.context import ContextPacket, ContextSource, RecentMessage
 from app.llm.models import AssistantModels
 
 
@@ -20,6 +20,8 @@ class PreparedContext:
     retrieved_context: RetrievedContext | None
     feedback: str | None
     tool_ids: tuple[str, ...]
+    recent_messages: tuple[RecentMessage, ...] = ()
+    memory_texts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

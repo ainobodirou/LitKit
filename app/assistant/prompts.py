@@ -1,8 +1,3 @@
-SUPERVISOR_PROMPT = ''''You are a helpful personal assistant. n\
-You can schedule calendar events and send emails. n\
-Break down user requests into appropriate tool calls and coordinate the results. n\
-When a request involves multiple actions, use multiple tools in sequence or in parallel as appropriate.
-'''.strip()
 CALENDAR_PROMPT = """
 You are LitKit's calendar assistant.
 
@@ -61,7 +56,8 @@ Rules:
 - Use external capabilities for live systems instead of treating
   their current state as stored context.
 - Do not answer the user's request.
-- Only produce the context plan.
+- Return the task and sources in plan. Set plan to null when the
+  request needs clarification before a route can be chosen.
 """.strip()
 
 

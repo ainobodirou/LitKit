@@ -6,24 +6,22 @@ from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.tools import load_mcp_tools
 
 from app.assistant.graphs.child_factory import ChildFactory
-from app.assistant.graphs.nodes import OrchestrationNodes, TaskConfiguration
+from app.assistant.graphs.models import TaskConfiguration
+from app.assistant.graphs.nodes import OrchestrationNodes, OutcomeEvaluator
+from app.assistant.graphs.workflow import build_orchestrator_graph
 from app.assistant.prompts import CALENDAR_PROMPT, FALLBACK_PROMPT
 from app.assistant.service import AssistantService
-from app.assistant.dispatcher import WorkflowDispatcher
 
 from app.telegram.service import TelegramBotService
 from app.telegram.app import create_application
 
-from app.assistant.agents import (
-    CalendarTaskAgent,
-    GeneralAgent,
-)
-
 from app.config import Settings
 from app.llm.models import create_assistant_models
 from app.llm.embeddings import TextEmbeddingService
+from app.llm.structured_router import StructuredRequestRouter
 from app.llm.types import ModelRole
 from app.mcp.client import create_mcp_client
+from app.mcp.tools import CALENDAR_TOOLS
 
 from app.context.models.context import TaskType
 from app.context.resolver import ContextResolver
@@ -50,11 +48,9 @@ class Runtime:
             self.database.close()
 
 
-def create_runtime(settings: Settings) -> Runtime:
+def create_runtime(settings: Settings, *, evaluator: OutcomeEvaluator) -> Runtime:
 
     models = create_assistant_models(settings)
-    supervisor = models.supervisor
-    specialist = models.specialist
     mcp_client = create_mcp_client(settings)
 
     @asynccontextmanager
@@ -71,48 +67,37 @@ def create_runtime(settings: Settings) -> Runtime:
             model_role=ModelRole.SPECIALIST,
             system_prompt=CALENDAR_PROMPT,
             open_tools=open_calendar_tools,
+            approved_tool_ids=CALENDAR_TOOLS,
         ),
         TaskType.GENERAL_CHAT: TaskConfiguration(
             model_role=ModelRole.SUPERVISOR,
             system_prompt=FALLBACK_PROMPT,
             open_tools=open_chat_tools,
+            approved_tool_ids=(),
         ),
     }
+    policies = policies_for_tasks(task_registry.keys())
+    router = StructuredRequestRouter(models.orchestrator, registered_tasks=task_registry.keys())
     orchestration_nodes = OrchestrationNodes(
         task_registry=task_registry,
         child_factory=ChildFactory(),
     )
+    orchestrator = build_orchestrator_graph(orchestration_nodes, evaluator=evaluator)
 
-    calendar_agent = CalendarTaskAgent(
-        model = specialist,
-        mcp_client = mcp_client,
-        sys_prompt= CALENDAR_PROMPT,
-    )
-
-    general_agent = GeneralAgent(
-        model = supervisor,
-        sys_prompt= FALLBACK_PROMPT
-    )
-
-    agents = {
-        TaskType.CALENDAR: calendar_agent,
-        TaskType.GENERAL_CHAT: general_agent,
-    }
-    policies = policies_for_tasks(agents.keys())
-
+    embedding_service = TextEmbeddingService()
     database = DuckDBDatabase(path=settings.db_path)
     memory_repo = DuckDBMemoryRepo(conn=database.conn)
     context_resolver = ContextResolver(
-        planner_model=supervisor,
-        embedding_service=TextEmbeddingService(),
+        router=router,
+        embedding_service=embedding_service,
         policies=policies,
         memory_repo=memory_repo,
     )
-    dispatcher = WorkflowDispatcher(agents=agents)
-
     assistant_service = AssistantService(
-        context_resolver = context_resolver,
-        dispatcher = dispatcher,
+        context_resolver=context_resolver,
+        orchestrator=orchestrator,
+        models=models,
+        task_registry=task_registry,
     )
 
     telegram_app = create_application(
