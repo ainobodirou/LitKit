@@ -27,7 +27,7 @@ from app.mcp.client import create_mcp_client
 
 from app.context.models.context import TaskType
 from app.context.resolver import ContextResolver
-from app.context.policies import TASK_POLICIES
+from app.context.policies import policies_for_tasks
 
 from app.storage.duckdb.db import DuckDBDatabase
 from app.storage.duckdb.memories import DuckDBMemoryRepo
@@ -56,8 +56,6 @@ def create_runtime(settings: Settings) -> Runtime:
     supervisor = models.supervisor
     specialist = models.specialist
     mcp_client = create_mcp_client(settings)
-    database = DuckDBDatabase(path=settings.db_path)
-    memory_repo = DuckDBMemoryRepo(conn=database.conn)
 
     @asynccontextmanager
     async def open_calendar_tools() -> AsyncIterator[Sequence[BaseTool]]:
@@ -85,13 +83,6 @@ def create_runtime(settings: Settings) -> Runtime:
         child_factory=ChildFactory(),
     )
 
-    context_resolver = ContextResolver(
-        planner_model = supervisor,
-        embedding_service= TextEmbeddingService(),
-        policies=TASK_POLICIES,
-        memory_repo= memory_repo,
-    )
-
     calendar_agent = CalendarTaskAgent(
         model = specialist,
         mcp_client = mcp_client,
@@ -103,12 +94,21 @@ def create_runtime(settings: Settings) -> Runtime:
         sys_prompt= FALLBACK_PROMPT
     )
 
-    dispatcher = WorkflowDispatcher(
-        agents = {
+    agents = {
         TaskType.CALENDAR: calendar_agent,
-        TaskType.GENERAL_CHAT: general_agent
-        }
+        TaskType.GENERAL_CHAT: general_agent,
+    }
+    policies = policies_for_tasks(agents.keys())
+
+    database = DuckDBDatabase(path=settings.db_path)
+    memory_repo = DuckDBMemoryRepo(conn=database.conn)
+    context_resolver = ContextResolver(
+        planner_model=supervisor,
+        embedding_service=TextEmbeddingService(),
+        policies=policies,
+        memory_repo=memory_repo,
     )
+    dispatcher = WorkflowDispatcher(agents=agents)
 
     assistant_service = AssistantService(
         context_resolver = context_resolver,

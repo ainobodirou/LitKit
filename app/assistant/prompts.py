@@ -41,12 +41,8 @@ Determine:
 1. The task type.
 2. Which context sources are necessary.
 
-Task types:
-- general_chat
-- workout_log
-- fitness_advice
-- calendar
-- research
+Choose one of these registered task types:
+{task_types}
 
 Context sources:
 - recent_messages
@@ -59,7 +55,9 @@ Rules:
 - A self-contained request may require zero context sources.
 - Use recent_messages when the request depends on conversational
   references such as "it", "that", "same one", or "instead".
-- Use active_task when the request continues an unfinished task.
+- Use last_workflow and pending_workflow, when present, as hints for follow-ups.
+- A null recent_messages field means history was not loaded. An empty list means
+  the history lookup found no messages.
 - Use external capabilities for live systems instead of treating
   their current state as stored context.
 - Do not answer the user's request.

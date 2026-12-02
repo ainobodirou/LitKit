@@ -69,7 +69,6 @@ def run_setup():
     state = {
         "ctx_packet": ContextPacket(
             task_type=TaskType.CALENDAR,
-            model_role="specialist",
             recent_messages=(),
             current_request="What events are scheduled for Friday?",
             memories=(),

@@ -10,7 +10,8 @@ from app.assistant.graphs.child_factory import ChildFactory
 from app.assistant.graphs.sub_state import SubgraphState
 from app.assistant.prompts import CALENDAR_PROMPT, FALLBACK_PROMPT
 from app.config import Settings
-from app.context.models.context import TaskType
+from app.context.models.context import ContextPlan, TaskType
+from app.context.policies import TASK_POLICIES
 from app.llm.types import ModelRole
 
 
@@ -34,7 +35,8 @@ def test_child_factory_forwards_agent_configuration(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_runtime_injects_task_registry_with_lazy_calendar_tools(monkeypatch):
+@pytest.mark.parametrize("missing_policy", [False, True])
+async def test_runtime_injects_task_registry_with_lazy_calendar_tools(monkeypatch, missing_policy):
     events = []
     session = object()
     calendar_tools = [Mock(name="create_event")]
@@ -65,16 +67,36 @@ async def test_runtime_injects_task_registry_with_lazy_calendar_tools(monkeypatc
     monkeypatch.setattr(bootstrap, "TextEmbeddingService", Mock())
     monkeypatch.setattr(bootstrap, "create_application", Mock())
 
-    runtime = bootstrap.create_runtime(
-        Settings(
-            _env_file=None,
-            litellm_api_key="unused",
-            telegram_bot_token="unused",
-            telegram_owner_user_id=1,
-            google_oauth_credentials="unused-credentials.json",
-            google_calendar_mcp_token_path="unused-token.json",
-        )
+    settings = Settings(
+        _env_file=None,
+        litellm_api_key="unused",
+        telegram_bot_token="unused",
+        telegram_owner_user_id=1,
+        google_oauth_credentials="unused-credentials.json",
+        google_calendar_mcp_token_path="unused-token.json",
     )
+    if missing_policy:
+        monkeypatch.delitem(TASK_POLICIES, TaskType.CALENDAR)
+        with pytest.raises(ValueError, match="Missing context policies.*calendar"):
+            bootstrap.create_runtime(settings)
+        bootstrap.DuckDBDatabase.assert_not_called()
+        return
+
+    planner = models.supervisor.with_structured_output.return_value
+    planner.ainvoke = AsyncMock(return_value=ContextPlan(task_type=TaskType.GENERAL_CHAT, sources=()))
+    reply = AsyncMock(return_value="Chat response")
+    monkeypatch.setattr(bootstrap.GeneralAgent, "run", reply)
+    runtime = bootstrap.create_runtime(settings)
+
+    response = await runtime.assistant_service.respond(
+        user_id="1", conversation_id="1", text="Hello."
+    )
+    assert response == "Chat response"
+    planner_prompt, _ = planner.ainvoke.await_args.args[0]
+    workflow_lines = planner_prompt.content.split("registered task types:\n")[1].split("\n\n")[0]
+    registered = runtime.assistant_service._dispatcher._agents
+    assert workflow_lines.splitlines() == [f"- {task.value}" for task in registered]
+    assert set(registered) == {TaskType.CALENDAR, TaskType.GENERAL_CHAT}
 
     open_session.assert_not_called()
     load_mcp_tools.assert_not_awaited()

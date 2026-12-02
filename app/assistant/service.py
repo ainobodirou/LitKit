@@ -15,12 +15,7 @@ class AssistantService:
 
     ## Resolve request into ContextPacket ## 
     async def _context_route(self, *, user_id, conversation_id: str, text: str,) -> ContextPacket:
-        routing_context = RoutingContext(
-            current_request=text,
-            recent_messages=(),
-            active_tasks=(),
-            available_sources=(),
-        )
+        routing_context = RoutingContext(current_request=text)
         return await self._context_resolver.resolve(routing_context)
 
     ## Dispatch ContextPacket into appropriate workflow ## 

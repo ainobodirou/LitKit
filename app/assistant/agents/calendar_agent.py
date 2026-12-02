@@ -22,7 +22,12 @@ class CalendarTaskAgent:
     async def run(self, packet: ContextPacket) -> str:
         sections = [
             ("Current resuts", packet.current_request.strip()),
-            ("Recent messages", "\n".join(packet.recent_messages)),
+            (
+                "Recent messages",
+                "\n".join(
+                    f"{message['role']}: {message['text']}" for message in packet.recent_messages
+                ),
+            ),
             ("Relevant memories", "\n".join(memory.content for memory in packet.memories)),
         ]
         content = "\n\n".join(

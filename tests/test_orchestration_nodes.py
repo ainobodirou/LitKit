@@ -32,9 +32,8 @@ def state():
     return {
         "ctx_packet": ContextPacket(
             task_type=TaskType.CALENDAR,
-            model_role="specialist",
             current_request="Schedule the check-in on Friday.",
-            recent_messages=("A previous message",),
+            recent_messages=({"role": "user", "text": "A previous message"},),
             memories=(),
             allowed_resources=(ContextSource.USER_MEMORY,),
         ),
@@ -215,7 +214,7 @@ async def test_distill_returns_prepared_context_when_still_above_soft_budget(nod
 async def test_resolver_uses_task_policy_scope_even_without_initial_retrieval(state):
     planner_model = Mock()
     planner_model.with_structured_output.return_value.ainvoke = AsyncMock(
-        return_value=ContextPlan(task_type=TaskType.CALENDAR, sources=(), constraints=())
+        return_value=ContextPlan(task_type=TaskType.CALENDAR, sources=())
     )
     repo = Mock()
     resolver = ContextResolver(
@@ -225,7 +224,7 @@ async def test_resolver_uses_task_policy_scope_even_without_initial_retrieval(st
         memory_repo=repo,
     )
 
-    packet = await resolver.resolve(RoutingContext("Check my calendar.", (), (), ()))
+    packet = await resolver.resolve(RoutingContext(current_request="Check my calendar."))
 
     assert packet.allowed_resources == TASK_POLICIES[TaskType.CALENDAR].allowed_sources
     assert packet.memories == ()

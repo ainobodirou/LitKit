@@ -1,51 +1,23 @@
-from app.context.models.context import (
-    ContextSource,
-    TaskContextPolicy,
-    TaskType
+from collections.abc import Collection
+
+from app.context.models.context import ContextSource, TaskContextPolicy, TaskType
+
+_CONVERSATION_POLICY = TaskContextPolicy(
+    allowed_sources=(ContextSource.RECENT_MESSAGES, ContextSource.USER_MEMORY),
+    max_memories=3,
 )
 
 TASK_POLICIES: dict[TaskType, TaskContextPolicy] = {
-    TaskType.GENERAL_CHAT: TaskContextPolicy(
-        task_type=TaskType.GENERAL_CHAT,
-        allowed_sources =(
-            ContextSource.RECENT_MESSAGES,
-            ContextSource.USER_MEMORY
-        ),
-        max_memories= 3,
-        max_events = 0,
-        max_sources = 2,
-        model_role = "supervisor",
-    ),
-    TaskType.WORKOUT_LOG: TaskContextPolicy(
-        task_type = TaskType.WORKOUT_LOG,
-        allowed_sources = (
-            ContextSource.ACTIVE_TASK,
-            ContextSource.RECENT_EVENTS,
-            ContextSource.USER_MEMORY
-        ),
-        max_memories= 3,
-        max_events = 5,
-        model_role = "specialist",
-    ),
-    TaskType.RESEARCH: TaskContextPolicy(
-        task_type=TaskType.RESEARCH,
-        allowed_sources = (
-            ContextSource.KNOWLEDGE,
-            ContextSource.RECENT_MESSAGES,
-            ContextSource.ACTIVE_TASK
-        ),
-        max_sources = 8,
-        model_role = "specialist",
-
-    ),
-    TaskType.CALENDAR: TaskContextPolicy(
-        task_type=TaskType.CALENDAR,
-        allowed_sources = (
-            ContextSource.RECENT_MESSAGES,
-            ContextSource.USER_MEMORY,
-        ),
-        max_memories = 3,
-        model_role = "specialist",
-    ),
-
+    TaskType.GENERAL_CHAT: _CONVERSATION_POLICY,
+    TaskType.CALENDAR: _CONVERSATION_POLICY,
 }
+
+
+def policies_for_tasks(
+    registered_tasks: Collection[TaskType],
+) -> dict[TaskType, TaskContextPolicy]:
+    missing_policies = set(registered_tasks) - TASK_POLICIES.keys()
+    if missing_policies:
+        missing = ", ".join(sorted(task.value for task in missing_policies))
+        raise ValueError(f"Missing context policies for registered workflows: {missing}")
+    return {task: TASK_POLICIES[task] for task in registered_tasks}

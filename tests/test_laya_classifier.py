@@ -6,7 +6,7 @@ from pydantic import ValidationError
 
 from app.config import Settings
 from app.context.classifier import LayaOutput, RequestClassifier
-from app.context.models.context import RoutingContext
+from app.context.models.context import RoutingContext, TaskType
 from app.llm.laya_classifier import LayaClassifier
 
 
@@ -75,21 +75,23 @@ def response_payload():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("active_tasks", [(), ("Discuss plans for the weekend.",)])
+@pytest.mark.parametrize("has_pending_workflow", [False, True])
 async def test_classify_sends_configured_request_and_returns_typed_answers(
-    active_tasks, laya_settings, monkeypatch, response_payload
+    has_pending_workflow, laya_settings, monkeypatch, response_payload
 ):
     monkeypatch.setenv("LAYA_BASE_URL", "http://laya.internal:8000")
     monkeypatch.setenv("LAYA_MODEL", "litkit-multilingual")
     monkeypatch.setenv("LAYA_MIN_CONFIDENCE", "0.87")
     settings = laya_settings()
+    history = [{"role": "assistant", "text": "What day should I check?"}]
+    pending = {"task_type": "calendar", "awaiting": "date"}
     context = RoutingContext(
         current_request="Quels sont mes rendez-vous vendredi ?",
-        recent_messages=("Check Friday first.",),
-        active_tasks=active_tasks,
-        available_sources=("user_memory",),
+        recent_messages=tuple(history) if has_pending_workflow else None,
+        last_workflow=TaskType.CALENDAR if has_pending_workflow else None,
+        pending_workflow=pending if has_pending_workflow else None,
     )
-    if active_tasks:
+    if has_pending_workflow:
         response_payload["answers"]["continues_active_task"] = {
             "type": "noul",
             "noul": 0.04,
@@ -123,16 +125,16 @@ async def test_classify_sends_configured_request_and_returns_typed_answers(
     assert body["min_confidence"] == 0.87
     assert body["state"] == {
         "current_request": context.current_request,
-        "recent_messages": list(context.recent_messages),
-        "active_tasks": list(active_tasks),
-        "available_sources": list(context.available_sources),
+        "recent_messages": history if has_pending_workflow else None,
+        "last_workflow": "calendar" if has_pending_workflow else None,
+        "pending_workflow": pending if has_pending_workflow else None,
     }
     question_types = {
         "intent": "choice",
         "use_recent_messages": "noul",
         "use_user_memory": "noul",
     }
-    if active_tasks:
+    if has_pending_workflow:
         question_types["continues_active_task"] = "noul"
     assert {key: data["type"] for key, data in body["questions"].items()} == question_types
     assert set(body["questions"]["intent"]["criteria"]) == {"general_chat", "calendar", "uncertain"}
@@ -140,7 +142,7 @@ async def test_classify_sends_configured_request_and_returns_typed_answers(
     assert output.answers.intent.choice == "calendar"
     assert output.answers.use_user_memory.low_confidence is True
     assert output.model_dump(exclude_unset=True) == response_payload
-    if active_tasks:
+    if has_pending_workflow:
         assert output.answers.continues_active_task.noul == 0.04
         assert output.answers.continues_active_task.abstention == "passed"
     else:
@@ -149,14 +151,14 @@ async def test_classify_sends_configured_request_and_returns_typed_answers(
 
 @pytest.fixture
 def classify():
-    async def run(handler, *, active_tasks=()):
+    async def run(handler, *, pending_workflow=None):
         async with httpx.AsyncClient(
             base_url="http://laya.internal:8000",
             transport=httpx.MockTransport(handler),
             follow_redirects=True,
         ) as client:
             classifier = LayaClassifier(client, model="multilingual", min_confidence=0.8)
-            context = RoutingContext("Check Friday.", (), active_tasks, ())
+            context = RoutingContext(current_request="Check Friday.", pending_workflow=pending_workflow)
             return await classifier.classify(context)
 
     return run
@@ -244,5 +246,5 @@ async def test_missing_requested_continuity_raises_decoding_error(classify, resp
     with pytest.raises(httpx.DecodingError, match="missing the requested continuity answer"):
         await classify(
             lambda request: httpx.Response(200, json=response_payload),
-            active_tasks=("Check Friday.",),
+            pending_workflow={"task_type": TaskType.CALENDAR, "awaiting": "date"},
         )
