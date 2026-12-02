@@ -2,7 +2,7 @@ import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock
 
 import httpx
 import pytest
@@ -10,16 +10,17 @@ from langchain_core.messages import AIMessage
 from telegram.ext import MessageHandler
 
 from app import bootstrap
-from app.assistant.graphs import child_factory
-from app.assistant.graphs.child_factory import ChildFactory
-from app.assistant.graphs.nodes import RetrievalDecision
-from app.assistant.graphs.orchestrator_state import EvaluationDecision
-from app.assistant.graphs.sub_state import SubgraphState
+from app.assistant import childfactory
+from app.assistant.childfactory import ChildFactory
+from app.assistant.graph.nodes import RetrievalDecision
+from app.assistant.models.graph import TaskConfiguration
 from app.assistant.prompts import CALENDAR_PROMPT, FALLBACK_PROMPT
+from app.assistant.state.orchestrator import EvaluationDecision
+from app.assistant.state.subgraph import SubgraphState
 from app.config import Settings
 from app.context.models.context import ContextPlan, ContextSource, Memory, RoutingDecision, TaskType
 from app.context.policies import TASK_POLICIES
-from app.llm.models import AssistantModels
+from app.mcp import client as mcp_client
 from app.mcp.tools import CALENDAR_TOOLS
 from app.telegram.service import TelegramBotService
 
@@ -27,18 +28,29 @@ from app.telegram.service import TelegramBotService
 def test_child_factory_forwards_agent_configuration(monkeypatch):
     runnable = Mock()
     create_agent = Mock(return_value=runnable)
-    monkeypatch.setattr(child_factory, "create_agent", create_agent)
+    monkeypatch.setattr(childfactory, "create_agent", create_agent)
     model = Mock()
     tools = [Mock()]
+    configuration = TaskConfiguration(
+        model=model,
+        child_alias="child",
+        review_alias="orchestrator",
+        distiller_alias="distiller",
+        child_temperature=0.3,
+        distiller_temperature=0.3,
+        system_prompt=CALENDAR_PROMPT,
+        open_tools=Mock(),
+        approved_tool_ids=("list-events",),
+    )
 
-    result = ChildFactory().build(model=model, tools=tools, system_prompt=CALENDAR_PROMPT)
+    result = ChildFactory().build(configuration, tools=tools)
 
     create_agent.assert_called_once_with(
         model=model,
         tools=tools,
         system_prompt=CALENDAR_PROMPT,
         state_schema=SubgraphState,
-        middleware=[child_factory.include_feedback],
+        middleware=[childfactory.include_feedback, ANY],
     )
     assert result is runnable
 
@@ -66,7 +78,7 @@ def graph_runtime_dependencies(monkeypatch):
 
     open_session = Mock(side_effect=lambda name: calendar_session())
     load_mcp_tools = AsyncMock(side_effect=load_tools)
-    models = AssistantModels(Mock(), Mock(), Mock(), Mock())
+    model = Mock()
     planner = SimpleNamespace(ainvoke=AsyncMock())
     retrieval = SimpleNamespace(ainvoke=AsyncMock(return_value=RetrievalDecision(action="skip")))
     structured_outputs = {
@@ -77,7 +89,7 @@ def graph_runtime_dependencies(monkeypatch):
     def with_structured_output(schema, **options):
         return structured_outputs[schema]
 
-    models.orchestrator.with_structured_output.side_effect = with_structured_output
+    model.with_structured_output.side_effect = with_structured_output
     memory = Memory(
         "memory-1", "Prefers morning appointments", "preference",
         datetime(2026, 1, 1, tzinfo=timezone.utc),
@@ -90,16 +102,16 @@ def graph_runtime_dependencies(monkeypatch):
     create_agent = Mock(return_value=child)
     evaluator = SimpleNamespace(evaluate=AsyncMock(return_value=EvaluationDecision("accept")))
     compile_graph = Mock(wraps=bootstrap.build_orchestrator_graph)
-    monkeypatch.setattr(bootstrap, "create_assistant_models", Mock(return_value=models))
+    monkeypatch.setattr(bootstrap, "ChatOpenAI", Mock(return_value=model))
     monkeypatch.setattr(
         bootstrap, "create_mcp_client", Mock(return_value=SimpleNamespace(session=open_session))
     )
-    monkeypatch.setattr(bootstrap, "load_mcp_tools", load_mcp_tools)
+    monkeypatch.setattr(mcp_client, "load_mcp_tools", load_mcp_tools)
     monkeypatch.setattr(bootstrap, "DuckDBDatabase", Mock())
     monkeypatch.setattr(bootstrap, "DuckDBMemoryRepo", Mock(return_value=repo))
     monkeypatch.setattr(bootstrap, "TextEmbeddingService", Mock(return_value=embedding_service))
     monkeypatch.setattr(bootstrap, "build_orchestrator_graph", compile_graph)
-    monkeypatch.setattr(child_factory, "create_agent", create_agent)
+    monkeypatch.setattr(childfactory, "create_agent", create_agent)
 
     settings = Settings(
         _env_file=None,
@@ -110,7 +122,7 @@ def graph_runtime_dependencies(monkeypatch):
         google_calendar_mcp_token_path="unused-token.json",
     )
     return SimpleNamespace(
-        settings=settings, planner=planner, retrieval=retrieval, models=models,
+        settings=settings, planner=planner, retrieval=retrieval, model=model,
         evaluator=evaluator, compile_graph=compile_graph, events=events,
         open_session=open_session, load_mcp_tools=load_mcp_tools, session=session,
         calendar_tools=calendar_tools, create_agent=create_agent, child=child,
@@ -132,6 +144,14 @@ async def run_telegram_message(runtime, *, text, user_id=1):
     return reply
 
 
+def track_registry_lookups(assistant_service, monkeypatch):
+    registry = assistant_service._task_registry
+    tracked = MagicMock(spec_set=dict)
+    tracked.__getitem__.side_effect = registry.__getitem__
+    monkeypatch.setattr(assistant_service, "_task_registry", tracked)
+    return tracked.__getitem__
+
+
 def test_missing_workflow_policy_fails_before_opening_db(graph_runtime_dependencies, monkeypatch):
     dependencies = graph_runtime_dependencies
     monkeypatch.delitem(TASK_POLICIES, TaskType.CALENDAR)
@@ -140,6 +160,21 @@ def test_missing_workflow_policy_fails_before_opening_db(graph_runtime_dependenc
         bootstrap.create_runtime(dependencies.settings, evaluator=dependencies.evaluator)
 
     bootstrap.DuckDBDatabase.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_calendar_provider_yields_only_registered_tools(graph_runtime_dependencies):
+    dependencies = graph_runtime_dependencies
+    runtime = bootstrap.create_runtime(dependencies.settings, evaluator=dependencies.evaluator)
+    configuration = runtime.assistant_service._task_registry[TaskType.CALENDAR]
+
+    dependencies.open_session.assert_not_called()
+    async with configuration.open_tools() as tools:
+        assert tools == dependencies.calendar_tools
+        assert dependencies.events == ["opened", "loaded"]
+
+    assert dependencies.events == ["opened", "loaded", "closed"]
+    dependencies.create_agent.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -156,6 +191,11 @@ async def test_telegram_routes_through_registry_and_graph(graph_runtime_dependen
         runtime.orchestration_nodes, evaluator=dependencies.evaluator
     )
     dependencies.open_session.assert_not_called()
+    registry = runtime.assistant_service._task_registry
+    bootstrap.ChatOpenAI.assert_called_once()
+    assert bootstrap.ChatOpenAI.call_args.kwargs["http_async_client"] is runtime.litellm_client
+    assert all(configuration.model is dependencies.model for configuration in registry.values())
+    lookup = track_registry_lookups(runtime.assistant_service, monkeypatch)
 
     # Simulate a supplied history snapshot while conversation lookup is deferred.
     history = ({"role": "assistant", "text": "Which date works?"},)
@@ -171,9 +211,10 @@ async def test_telegram_routes_through_registry_and_graph(graph_runtime_dependen
 
     reply.assert_awaited_once_with("Final reply")
     dependencies.evaluator.evaluate.assert_awaited_once()
-    registry = runtime.orchestration_nodes._task_registry
+    lookup.assert_called_once_with(task)
     assert set(registry) == {TaskType.CALENDAR, TaskType.GENERAL_CHAT}
     system, snapshot = dependencies.planner.ainvoke.await_args.args[0]
+    assert dependencies.planner.ainvoke.await_args.kwargs == {"model": "orchestrator"}
     workflow_lines = system.content.split("registered task types:\n")[1].split("\n\n")[0]
     assert workflow_lines.splitlines() == [f"- {registered.value}" for registered in registry]
     assert json.loads(snapshot.content) == {
@@ -183,11 +224,11 @@ async def test_telegram_routes_through_registry_and_graph(graph_runtime_dependen
         "pending_workflow": None,
     }
     dependencies.create_agent.assert_called_once_with(
-        model=dependencies.models.specialist if is_calendar else dependencies.models.supervisor,
+        model=dependencies.model,
         tools=dependencies.calendar_tools if is_calendar else [],
         system_prompt=CALENDAR_PROMPT if is_calendar else FALLBACK_PROMPT,
         state_schema=SubgraphState,
-        middleware=[child_factory.include_feedback],
+        middleware=[childfactory.include_feedback, ANY],
     )
     dependencies.child.ainvoke.assert_awaited_once()
     child_input = dependencies.child.ainvoke.await_args.args[0]
@@ -210,14 +251,18 @@ async def test_telegram_routes_through_registry_and_graph(graph_runtime_dependen
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("decision", [None, RoutingDecision(plan=None)])
-async def test_routing_abstention_replies_before_child_creation(graph_runtime_dependencies, decision):
+async def test_routing_abstention_replies_before_child_creation(
+    graph_runtime_dependencies, monkeypatch, decision
+):
     dependencies = graph_runtime_dependencies
     dependencies.planner.ainvoke.return_value = decision
     runtime = bootstrap.create_runtime(dependencies.settings, evaluator=dependencies.evaluator)
+    lookup = track_registry_lookups(runtime.assistant_service, monkeypatch)
 
     reply = await run_telegram_message(runtime, text="Can you do it?")
 
     reply.assert_awaited_once_with("Could you clarify what you'd like me to do?")
+    lookup.assert_not_called()
     dependencies.retrieval.ainvoke.assert_not_awaited()
     dependencies.create_agent.assert_not_called()
     dependencies.open_session.assert_not_called()
@@ -234,6 +279,21 @@ async def test_telegram_rejects_non_owner_before_routing(graph_runtime_dependenc
     reply.assert_not_awaited()
     dependencies.planner.ainvoke.assert_not_awaited()
     dependencies.create_agent.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_runtime_closes_proxy_client_if_telegram_shutdown_fails(
+    graph_runtime_dependencies, monkeypatch
+):
+    dependencies = graph_runtime_dependencies
+    runtime = bootstrap.create_runtime(dependencies.settings, evaluator=dependencies.evaluator)
+    monkeypatch.setattr(runtime.telegram_transport, "stop", AsyncMock(side_effect=RuntimeError("stop")))
+
+    with pytest.raises(RuntimeError, match="stop"):
+        await runtime.close()
+
+    assert runtime.litellm_client.is_closed
+    runtime.database.close.assert_called_once()
 
 
 @pytest.mark.asyncio

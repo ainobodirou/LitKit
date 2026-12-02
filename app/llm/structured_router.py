@@ -24,7 +24,8 @@ class StructuredRequestRouter:
             [
                 SystemMessage(content=self._prompt),
                 HumanMessage(content=routing_context.model_dump_json()),
-            ]
+            ],
+            model="orchestrator",
         )
         if response is None:
             return None

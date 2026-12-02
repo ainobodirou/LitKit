@@ -1,35 +1,31 @@
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from langchain_core.messages import AIMessage
-from pydantic import SecretStr, ValidationError
+from pydantic import ValidationError
 
-from app.assistant.graphs.child_factory import ChildFactory
-from app.assistant.graphs.nodes import OrchestrationNodes
-from app.assistant.graphs.orchestrator_state import PreparedContext, RetrievedContext
+from app.assistant.childfactory import ChildFactory
+from app.assistant.graph.nodes import OrchestrationNodes
+from app.assistant.models.graph import TaskConfiguration
+from app.assistant.state.orchestrator import PreparedContext, RetrievedContext
 from app.context.models.context import ContextPacket, ContextPlan, ContextSource, Memory, RoutingContext, TaskType
 from app.context.policies import TASK_POLICIES
 from app.context.resolver import ContextResolver
-from app.llm.models import AssistantModels, create_assistant_models
 
 
 @pytest.fixture
 def nodes():
-    return OrchestrationNodes(task_registry={}, child_factory=Mock(spec=ChildFactory))
+    return OrchestrationNodes(child_factory=Mock(spec=ChildFactory))
 
 
 @pytest.fixture
 def state():
-    supervisor = Mock()
-    specialist = Mock()
-    orchestrator = Mock()
-    orchestrator.with_structured_output.return_value.ainvoke = AsyncMock()
-    distiller = Mock()
-    distiller.ainvoke = AsyncMock()
+    model = Mock()
+    model.with_structured_output.return_value.ainvoke = AsyncMock()
+    model.ainvoke = AsyncMock()
     return {
         "ctx_packet": ContextPacket(
             task_type=TaskType.CALENDAR,
@@ -38,7 +34,17 @@ def state():
             memories=(),
             allowed_resources=(ContextSource.USER_MEMORY,),
         ),
-        "models": AssistantModels(supervisor, specialist, orchestrator, distiller),
+        "configuration": TaskConfiguration(
+            model=model,
+            child_alias="child",
+            review_alias="orchestrator",
+            distiller_alias="distiller",
+            child_temperature=0.3,
+            distiller_temperature=0.3,
+            system_prompt="Calendar workflow",
+            open_tools=Mock(),
+            approved_tool_ids=(),
+        ),
         "max_attempts": 2,
     }
 
@@ -49,16 +55,17 @@ async def test_empty_scope_skips_model(nodes, state, scope):
     state["ctx_packet"].allowed_resources = scope
 
     assert await nodes.review_and_retrieve(state) == {}
-    state["models"].orchestrator.with_structured_output.assert_not_called()
+    state["configuration"].model.with_structured_output.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_review_sends_packet_fields_and_honors_skip(nodes, state):
-    planner = state["models"].orchestrator.with_structured_output.return_value
+    planner = state["configuration"].model.with_structured_output.return_value
     planner.ainvoke.return_value = {"action": "skip"}
     nodes.retrieve_helper = AsyncMock()
 
     assert await nodes.review_and_retrieve(state) == {}
+    assert planner.ainvoke.await_args.kwargs == {"model": "orchestrator"}
 
     system, request = planner.ainvoke.await_args.args[0]
     assert "lookup" in system.content
@@ -72,7 +79,7 @@ async def test_review_sends_packet_fields_and_honors_skip(nodes, state):
 
 @pytest.mark.asyncio
 async def test_review_returns_helper_data(nodes, state):
-    planner = state["models"].orchestrator.with_structured_output.return_value
+    planner = state["configuration"].model.with_structured_output.return_value
     planner.ainvoke.return_value = {
         "action": "lookup",
         "source": "user_memory",
@@ -89,7 +96,7 @@ async def test_review_returns_helper_data(nodes, state):
 
 @pytest.mark.asyncio
 async def test_allowed_lookup_records_empty_stub_result(nodes, state):
-    planner = state["models"].orchestrator.with_structured_output.return_value
+    planner = state["configuration"].model.with_structured_output.return_value
     planner.ainvoke.return_value = {
         "action": "lookup",
         "source": "user_memory",
@@ -110,7 +117,7 @@ async def test_allowed_lookup_records_empty_stub_result(nodes, state):
     ],
 )
 async def test_invalid_decisions_never_reach_retrieval(nodes, state, response, error):
-    planner = state["models"].orchestrator.with_structured_output.return_value
+    planner = state["configuration"].model.with_structured_output.return_value
     planner.ainvoke.return_value = response
     nodes.retrieve_helper = AsyncMock()
 
@@ -122,7 +129,7 @@ async def test_invalid_decisions_never_reach_retrieval(nodes, state, response, e
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure_at", ["model", "helper"])
 async def test_review_propagates_errors(nodes, state, failure_at):
-    planner = state["models"].orchestrator.with_structured_output.return_value
+    planner = state["configuration"].model.with_structured_output.return_value
     planner.ainvoke.return_value = {
         "action": "lookup",
         "source": "user_memory",
@@ -149,7 +156,7 @@ async def test_distill_budget_boundary_uses_utf8_bytes(nodes, state, extra_bytes
     padding = 5_000 * 4 - len(empty.encode("utf-8")) + extra_bytes
     original = "é" * (padding // 2) + "a" * (padding % 2)
     state["ctx_packet"].current_request = original
-    distiller = state["models"].distiller
+    distiller = state["configuration"].model
     distiller.ainvoke.return_value = AIMessage(content="Compact request")
 
     update = await nodes.distill_context(state)
@@ -172,8 +179,9 @@ async def test_distill_summarizes_retrieval_before_request(nodes, state, needs_r
     packet = state["ctx_packet"]
     packet.current_request = request + request_padding
     retrieved = RetrievedContext(ContextSource.USER_MEMORY, "time", "Past notes " * 2_000)
-    state.update(retrieved_context=retrieved, feedback="Include the time.", tools=["create-event"])
-    distiller = state["models"].distiller
+    state.update(retrieved_context=retrieved, feedback="Include the time.")
+    state["configuration"] = replace(state["configuration"], approved_tool_ids=("create-event",))
+    distiller = state["configuration"].model
     distiller.ainvoke.side_effect = [
         AIMessage(content="The user prefers 10:00."),
         AIMessage(content=request),
@@ -190,6 +198,10 @@ async def test_distill_summarizes_retrieval_before_request(nodes, state, needs_r
             recent_messages=packet.recent_messages,
         )
     }
+    assert all(
+        call.kwargs == {"model": "distiller", "temperature": 0.3}
+        for call in distiller.ainvoke.await_args_list
+    )
     targets = [
         json.loads(call.args[0][-1].content)["target"]
         for call in distiller.ainvoke.await_args_list
@@ -206,7 +218,8 @@ async def test_distill_summarizes_retrieval_before_request(nodes, state, needs_r
 async def test_distill_returns_prepared_context_when_still_above_soft_budget(nodes, state):
     feedback = "Keep this exact. " * 2_000
     state["feedback"] = feedback
-    state["models"].distiller.ainvoke.return_value = AIMessage(content="Schedule the check-in.")
+    distiller = state["configuration"].model
+    distiller.ainvoke.return_value = AIMessage(content="Schedule the check-in.")
 
     update = await nodes.distill_context(state)
 
@@ -219,7 +232,7 @@ async def test_distill_returns_prepared_context_when_still_above_soft_budget(nod
             recent_messages=state["ctx_packet"].recent_messages,
         )
     }
-    state["models"].distiller.ainvoke.assert_awaited_once()
+    distiller.ainvoke.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -227,7 +240,7 @@ async def test_distill_accounts_for_approved_memory_text_in_budget(nodes, state)
     packet = state["ctx_packet"]
     memory_text = "A stored preference. " * 2_000
     packet.memories = (Memory("memory-1", memory_text, "preference", datetime.now(timezone.utc)),)
-    distiller = state["models"].distiller
+    distiller = state["configuration"].model
     distiller.ainvoke.return_value = AIMessage(content="Schedule the check-in.")
 
     update = await nodes.distill_context(state)
@@ -259,17 +272,3 @@ async def test_resolver_uses_task_policy_scope_even_without_initial_retrieval(st
         state["ctx_packet"].model_dump(exclude={"allowed_resources"})
     )
     assert legacy_packet.allowed_resources is None
-
-
-def test_model_factory_reuses_existing_clients_for_named_bindings():
-    settings = SimpleNamespace(
-        litellm_base_url="http://127.0.0.1:4000/v1",
-        litellm_api_key=SecretStr("unused"),
-        assistant_temp=1.0,
-        specialist_temp=0.3,
-    )
-
-    models = create_assistant_models(settings)
-
-    assert models.orchestrator is models.supervisor
-    assert models.distiller is models.specialist
