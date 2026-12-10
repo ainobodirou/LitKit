@@ -20,8 +20,11 @@ from app.assistant.state.subgraph import SubgraphState
 from app.config import Settings
 from app.context.models.context import ContextPlan, ContextSource, Memory, RoutingDecision, TaskType
 from app.context.policies import TASK_POLICIES
+from app.main import create_telegram_app
 from app.mcp import client as mcp_client
 from app.mcp.tools import CALENDAR_TOOLS
+from app.storage.duckdb import db as duckdb_database
+from app.telegram import app as telegram_app
 from app.telegram.service import TelegramBotService
 
 
@@ -130,8 +133,25 @@ def graph_runtime_dependencies(monkeypatch):
     )
 
 
-async def run_telegram_message(runtime, *, text, user_id=1):
-    application = runtime.telegram_transport._application
+@pytest.fixture
+def telegram_host(graph_runtime_dependencies, monkeypatch):
+    dependencies = graph_runtime_dependencies
+    host = SimpleNamespace(start=AsyncMock(), stop=AsyncMock())
+    build_application = telegram_app.create_application
+
+    def create_application(**kwargs):
+        host.assistant = kwargs["assistant"]
+        host.application = build_application(**kwargs)
+        return host.application
+
+    monkeypatch.setattr(telegram_app, "create_application", create_application)
+    monkeypatch.setattr(TelegramBotService, "start", host.start)
+    monkeypatch.setattr(TelegramBotService, "stop", host.stop)
+    host.app = create_telegram_app(dependencies.settings, evaluator=dependencies.evaluator)
+    return host
+
+
+async def run_telegram_message(application, *, text, user_id=1):
     handler = next(handler for handler in application.handlers[0] if isinstance(handler, MessageHandler))
     reply = AsyncMock()
     update = SimpleNamespace(
@@ -152,12 +172,14 @@ def track_registry_lookups(assistant_service, monkeypatch):
     return tracked.__getitem__
 
 
-def test_missing_workflow_policy_fails_before_opening_db(graph_runtime_dependencies, monkeypatch):
+@pytest.mark.asyncio
+async def test_missing_workflow_policy_fails_before_opening_db(graph_runtime_dependencies, monkeypatch):
     dependencies = graph_runtime_dependencies
     monkeypatch.delitem(TASK_POLICIES, TaskType.CALENDAR)
 
     with pytest.raises(ValueError, match="Missing context policies.*calendar"):
-        bootstrap.create_runtime(dependencies.settings, evaluator=dependencies.evaluator)
+        async with bootstrap.create_runtime(dependencies.settings, evaluator=dependencies.evaluator):
+            pytest.fail("Runtime started without a context policy")
 
     bootstrap.DuckDBDatabase.assert_not_called()
 
@@ -165,13 +187,12 @@ def test_missing_workflow_policy_fails_before_opening_db(graph_runtime_dependenc
 @pytest.mark.asyncio
 async def test_calendar_provider_yields_only_registered_tools(graph_runtime_dependencies):
     dependencies = graph_runtime_dependencies
-    runtime = bootstrap.create_runtime(dependencies.settings, evaluator=dependencies.evaluator)
-    configuration = runtime.assistant_service._task_registry[TaskType.CALENDAR]
-
-    dependencies.open_session.assert_not_called()
-    async with configuration.open_tools() as tools:
-        assert tools == dependencies.calendar_tools
-        assert dependencies.events == ["opened", "loaded"]
+    async with bootstrap.create_runtime(dependencies.settings, evaluator=dependencies.evaluator) as assistant:
+        configuration = assistant._task_registry[TaskType.CALENDAR]
+        dependencies.open_session.assert_not_called()
+        async with configuration.open_tools() as tools:
+            assert tools == dependencies.calendar_tools
+            assert dependencies.events == ["opened", "loaded"]
 
     assert dependencies.events == ["opened", "loaded", "closed"]
     dependencies.create_agent.assert_not_called()
@@ -179,36 +200,39 @@ async def test_calendar_provider_yields_only_registered_tools(graph_runtime_depe
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("task", [TaskType.CALENDAR, TaskType.GENERAL_CHAT])
-async def test_telegram_routes_through_registry_and_graph(graph_runtime_dependencies, monkeypatch, task):
+async def test_telegram_routes_through_registry_and_graph(
+    graph_runtime_dependencies, telegram_host, monkeypatch, task
+):
     dependencies = graph_runtime_dependencies
     is_calendar = task == TaskType.CALENDAR
     sources = (ContextSource.RECENT_MESSAGES, ContextSource.USER_MEMORY) if is_calendar else ()
     dependencies.planner.ainvoke.return_value = RoutingDecision(
         plan=ContextPlan(task_type=task, sources=sources)
     )
-    runtime = bootstrap.create_runtime(dependencies.settings, evaluator=dependencies.evaluator)
-    dependencies.compile_graph.assert_called_once_with(
-        runtime.orchestration_nodes, evaluator=dependencies.evaluator
-    )
-    dependencies.open_session.assert_not_called()
-    registry = runtime.assistant_service._task_registry
-    bootstrap.ChatOpenAI.assert_called_once()
-    assert bootstrap.ChatOpenAI.call_args.kwargs["http_async_client"] is runtime.litellm_client
-    assert all(configuration.model is dependencies.model for configuration in registry.values())
-    lookup = track_registry_lookups(runtime.assistant_service, monkeypatch)
-
-    # Simulate a supplied history snapshot while conversation lookup is deferred.
-    history = ({"role": "assistant", "text": "Which date works?"},)
-    resolver = runtime.assistant_service._context_resolver
-    resolve = resolver.resolve
-
-    async def resolve_with_history(context):
-        return await resolve(context.model_copy(update={"recent_messages": history}))
-
-    monkeypatch.setattr(resolver, "resolve", resolve_with_history)
     request = "Friday works."
-    reply = await run_telegram_message(runtime, text=request)
+    history = ({"role": "assistant", "text": "Which date works?"},)
 
+    async with telegram_host.app.router.lifespan_context(telegram_host.app):
+        assistant = telegram_host.assistant
+        dependencies.compile_graph.assert_called_once_with(ANY, evaluator=dependencies.evaluator)
+        dependencies.open_session.assert_not_called()
+        registry = assistant._task_registry
+        bootstrap.ChatOpenAI.assert_called_once()
+        assert all(configuration.model is dependencies.model for configuration in registry.values())
+        lookup = track_registry_lookups(assistant, monkeypatch)
+
+        # Simulate a supplied history snapshot while conversation lookup is deferred.
+        resolver = assistant._context_resolver
+        resolve = resolver.resolve
+
+        async def resolve_with_history(context):
+            return await resolve(context.model_copy(update={"recent_messages": history}))
+
+        monkeypatch.setattr(resolver, "resolve", resolve_with_history)
+        reply = await run_telegram_message(telegram_host.application, text=request)
+
+    telegram_host.start.assert_awaited_once()
+    telegram_host.stop.assert_awaited_once()
     reply.assert_awaited_once_with("Final reply")
     dependencies.evaluator.evaluate.assert_awaited_once()
     lookup.assert_called_once_with(task)
@@ -225,7 +249,7 @@ async def test_telegram_routes_through_registry_and_graph(graph_runtime_dependen
     }
     dependencies.create_agent.assert_called_once_with(
         model=dependencies.model,
-        tools=dependencies.calendar_tools if is_calendar else [],
+        tools=dependencies.calendar_tools if is_calendar else (),
         system_prompt=CALENDAR_PROMPT if is_calendar else FALLBACK_PROMPT,
         state_schema=SubgraphState,
         middleware=[childfactory.include_feedback, ANY],
@@ -252,14 +276,13 @@ async def test_telegram_routes_through_registry_and_graph(graph_runtime_dependen
 @pytest.mark.asyncio
 @pytest.mark.parametrize("decision", [None, RoutingDecision(plan=None)])
 async def test_routing_abstention_replies_before_child_creation(
-    graph_runtime_dependencies, monkeypatch, decision
+    graph_runtime_dependencies, telegram_host, monkeypatch, decision
 ):
     dependencies = graph_runtime_dependencies
     dependencies.planner.ainvoke.return_value = decision
-    runtime = bootstrap.create_runtime(dependencies.settings, evaluator=dependencies.evaluator)
-    lookup = track_registry_lookups(runtime.assistant_service, monkeypatch)
-
-    reply = await run_telegram_message(runtime, text="Can you do it?")
+    async with telegram_host.app.router.lifespan_context(telegram_host.app):
+        lookup = track_registry_lookups(telegram_host.assistant, monkeypatch)
+        reply = await run_telegram_message(telegram_host.application, text="Can you do it?")
 
     reply.assert_awaited_once_with("Could you clarify what you'd like me to do?")
     lookup.assert_not_called()
@@ -270,11 +293,10 @@ async def test_routing_abstention_replies_before_child_creation(
 
 
 @pytest.mark.asyncio
-async def test_telegram_rejects_non_owner_before_routing(graph_runtime_dependencies):
+async def test_telegram_rejects_non_owner_before_routing(graph_runtime_dependencies, telegram_host):
     dependencies = graph_runtime_dependencies
-    runtime = bootstrap.create_runtime(dependencies.settings, evaluator=dependencies.evaluator)
-
-    reply = await run_telegram_message(runtime, text="Hello.", user_id=2)
+    async with telegram_host.app.router.lifespan_context(telegram_host.app):
+        reply = await run_telegram_message(telegram_host.application, text="Hello.", user_id=2)
 
     reply.assert_not_awaited()
     dependencies.planner.ainvoke.assert_not_awaited()
@@ -282,18 +304,74 @@ async def test_telegram_rejects_non_owner_before_routing(graph_runtime_dependenc
 
 
 @pytest.mark.asyncio
-async def test_runtime_closes_proxy_client_if_telegram_shutdown_fails(
-    graph_runtime_dependencies, monkeypatch
-):
-    dependencies = graph_runtime_dependencies
-    runtime = bootstrap.create_runtime(dependencies.settings, evaluator=dependencies.evaluator)
-    monkeypatch.setattr(runtime.telegram_transport, "stop", AsyncMock(side_effect=RuntimeError("stop")))
+@pytest.mark.parametrize("failure", ["start", "stop", None])
+async def test_telegram_stops_before_runtime_resources_close(telegram_host, failure):
+    def proxy_client():
+        return bootstrap.ChatOpenAI.call_args.kwargs["http_async_client"]
 
-    with pytest.raises(RuntimeError, match="stop"):
-        await runtime.close()
+    async def stop():
+        assert not proxy_client().is_closed
+        bootstrap.DuckDBDatabase.return_value.close.assert_not_called()
+        if failure == "stop":
+            raise RuntimeError("stop")
 
-    assert runtime.litellm_client.is_closed
-    runtime.database.close.assert_called_once()
+    telegram_host.stop.side_effect = stop
+    if failure == "start":
+        telegram_host.start.side_effect = RuntimeError("start")
+
+    async def run_lifespan():
+        async with telegram_host.app.router.lifespan_context(telegram_host.app):
+            assert failure != "start"
+
+    if failure:
+        with pytest.raises(RuntimeError, match=failure):
+            await run_lifespan()
+    else:
+        await run_lifespan()
+
+    telegram_host.stop.assert_awaited_once()
+    assert proxy_client().is_closed
+    bootstrap.DuckDBDatabase.return_value.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_telegram_never_starts_if_runtime_assembly_fails(graph_runtime_dependencies, telegram_host):
+    graph_runtime_dependencies.compile_graph.side_effect = RuntimeError("compile")
+
+    with pytest.raises(RuntimeError, match="compile"):
+        async with telegram_host.app.router.lifespan_context(telegram_host.app):
+            pytest.fail("Host started without an orchestrator graph")
+
+    telegram_host.start.assert_not_awaited()
+    telegram_host.stop.assert_not_awaited()
+    assert bootstrap.ChatOpenAI.call_args.kwargs["http_async_client"].is_closed
+    bootstrap.DuckDBDatabase.return_value.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_telegram_closes_bot_when_application_initialization_fails():
+    application = SimpleNamespace(
+        updater=SimpleNamespace(start_polling=AsyncMock()),
+        initialize=AsyncMock(side_effect=RuntimeError("initialize")),
+        bot=SimpleNamespace(shutdown=AsyncMock()),
+    )
+
+    with pytest.raises(RuntimeError, match="initialize"):
+        await TelegramBotService(application=application).start()
+
+    application.bot.shutdown.assert_awaited_once()
+    application.updater.start_polling.assert_not_awaited()
+
+
+def test_duckdb_closes_connection_when_schema_initialization_fails(monkeypatch):
+    connection = Mock()
+    monkeypatch.setattr(duckdb_database.duckdb, "connect", Mock(return_value=connection))
+    monkeypatch.setattr(duckdb_database, "create_schema", Mock(side_effect=RuntimeError("schema")))
+
+    with pytest.raises(RuntimeError, match="schema"):
+        duckdb_database.DuckDBDatabase(path=":memory:")
+
+    connection.close.assert_called_once()
 
 
 @pytest.mark.asyncio
