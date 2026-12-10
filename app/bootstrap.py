@@ -1,5 +1,6 @@
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
+from httpx import AsyncClient
 from dataclasses import replace
 from functools import partial
 
@@ -19,6 +20,7 @@ from app.context.policies import policies_for_tasks
 from app.context.resolver import ContextResolver
 from app.llm.embeddings import TextEmbeddingService
 from app.llm.litellm_client import LiteLLMClient
+from app.llm.laya_classifier import LayaClassifier
 from app.llm.structured_router import StructuredRequestRouter
 from app.mcp.client import create_mcp_client, open_mcp_tools
 from app.mcp.tools import CALENDAR_TOOLS
@@ -27,22 +29,25 @@ from app.storage.duckdb.memories import DuckDBMemoryRepo
 
 
 @asynccontextmanager
-async def create_runtime(
-    settings: Settings,
-    *,
-    evaluator: OutcomeEvaluator,
-) -> AsyncGenerator[AssistantService, None]:
+async def create_runtime(settings: Settings, *, evaluator: OutcomeEvaluator,) -> AsyncGenerator[AssistantService, None]:
     async with AsyncExitStack() as resources:
         litellm = await resources.enter_async_context(LiteLLMClient(settings))
+        laya_client = await resources.enter_async_context(AsyncClient(base_url=settings.laya_base_url))
+        classifier = LayaClassifier(laya_client)
         model = _build_model(settings, litellm)
         registry = _build_task_registry(settings, model)
         policies = policies_for_tasks(registry.keys())
 
+        router = StructuredRequestRouter(model = model,
+                request_classifier=classifier,
+                registered_tasks=registry.keys(),
+                min_confidence=settings.laya_min_confidence)
+        
         database = DuckDBDatabase(path=settings.db_path)
         resources.callback(database.close)
 
         resolver = ContextResolver(
-            router=StructuredRequestRouter(model, registered_tasks=registry.keys()),
+            router=router,
             policies=policies,
             embedding_service=TextEmbeddingService(),
             memory_repo=DuckDBMemoryRepo(conn=database.conn),

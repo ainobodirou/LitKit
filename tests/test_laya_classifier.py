@@ -112,7 +112,7 @@ async def test_classify_sends_configured_request_and_returns_typed_answers(
         headers={"Authorization": "Bearer test-key"},
     ) as client:
         classifier: RequestClassifier = LayaClassifier(
-            client, model=settings.laya_model, min_confidence=settings.laya_min_confidence
+            client, min_confidence=settings.laya_min_confidence
         )
         output = await classifier.classify(context)
         assert not client.is_closed
@@ -121,7 +121,7 @@ async def test_classify_sends_configured_request_and_returns_typed_answers(
     assert (request.method, str(request.url)) == ("POST", "http://laya.internal:8000/v1/systemone")
     assert request.headers["Authorization"] == "Bearer test-key"
     body = json.loads(request.content)
-    assert body["model"] == "litkit-multilingual"
+    assert "model" not in body
     assert body["min_confidence"] == 0.87
     assert body["state"] == {
         "current_request": context.current_request,
@@ -157,7 +157,7 @@ def classify():
             transport=httpx.MockTransport(handler),
             follow_redirects=True,
         ) as client:
-            classifier = LayaClassifier(client, model="multilingual", min_confidence=0.8)
+            classifier = LayaClassifier(client, min_confidence=0.8)
             context = RoutingContext(current_request="Check Friday.", pending_workflow=pending_workflow)
             return await classifier.classify(context)
 

@@ -168,11 +168,14 @@ async def test_shared_model_uses_aliases_for_routing_distillation_and_tool_calls
         body = json.loads(request.content)
         model = body["model"]
         models.append(model)
+        if model in {"litkit_orcehstrator", "litkit_orcehstrator_fb"}:
+            assert "tools" not in body
+            assert "tool_choice" not in body
         if model == "litkit_orcehstrator":
             return httpx.Response(503)
         if model == "litkit_orcehstrator_fb":
-            schema_name = body["tool_choice"]["function"]["name"]
-            return tool_call(model, schema_name, {"plan": {"task_type": "calendar", "sources": []}})
+            plan = ContextPlan(task_type=TaskType.CALENDAR, sources=())
+            return completion(model, {"role": "assistant", "content": plan.model_dump_json()}, "stop")
         if model == "litkit_distiller":
             return completion(model, {"role": "assistant", "content": "Distilled."}, "stop")
         if any(message["role"] == "tool" for message in body["messages"]):

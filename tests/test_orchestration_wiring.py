@@ -18,7 +18,7 @@ from app.assistant.prompts import CALENDAR_PROMPT, FALLBACK_PROMPT
 from app.assistant.state.orchestrator import EvaluationDecision
 from app.assistant.state.subgraph import SubgraphState
 from app.config import Settings
-from app.context.models.context import ContextPlan, ContextSource, Memory, RoutingDecision, TaskType
+from app.context.models.context import ContextPlan, ContextSource, Memory, TaskType
 from app.context.policies import TASK_POLICIES
 from app.main import create_telegram_app
 from app.mcp import client as mcp_client
@@ -81,11 +81,9 @@ def graph_runtime_dependencies(monkeypatch):
 
     open_session = Mock(side_effect=lambda name: calendar_session())
     load_mcp_tools = AsyncMock(side_effect=load_tools)
-    model = Mock()
-    planner = SimpleNamespace(ainvoke=AsyncMock())
+    model = Mock(ainvoke=AsyncMock())
     retrieval = SimpleNamespace(ainvoke=AsyncMock(return_value=RetrievalDecision(action="skip")))
     structured_outputs = {
-        RoutingDecision: planner,
         RetrievalDecision: retrieval,
     }
 
@@ -125,7 +123,7 @@ def graph_runtime_dependencies(monkeypatch):
         google_calendar_mcp_token_path="unused-token.json",
     )
     return SimpleNamespace(
-        settings=settings, planner=planner, retrieval=retrieval, model=model,
+        settings=settings, retrieval=retrieval, model=model,
         evaluator=evaluator, compile_graph=compile_graph, events=events,
         open_session=open_session, load_mcp_tools=load_mcp_tools, session=session,
         calendar_tools=calendar_tools, create_agent=create_agent, child=child,
@@ -206,8 +204,8 @@ async def test_telegram_routes_through_registry_and_graph(
     dependencies = graph_runtime_dependencies
     is_calendar = task == TaskType.CALENDAR
     sources = (ContextSource.RECENT_MESSAGES, ContextSource.USER_MEMORY) if is_calendar else ()
-    dependencies.planner.ainvoke.return_value = RoutingDecision(
-        plan=ContextPlan(task_type=task, sources=sources)
+    dependencies.model.ainvoke.return_value = AIMessage(
+        ContextPlan(task_type=task, sources=sources).model_dump_json()
     )
     request = "Friday works."
     history = ({"role": "assistant", "text": "Which date works?"},)
@@ -237,8 +235,8 @@ async def test_telegram_routes_through_registry_and_graph(
     dependencies.evaluator.evaluate.assert_awaited_once()
     lookup.assert_called_once_with(task)
     assert set(registry) == {TaskType.CALENDAR, TaskType.GENERAL_CHAT}
-    system, snapshot = dependencies.planner.ainvoke.await_args.args[0]
-    assert dependencies.planner.ainvoke.await_args.kwargs == {"model": "orchestrator"}
+    system, snapshot = dependencies.model.ainvoke.await_args.args[0]
+    assert dependencies.model.ainvoke.await_args.kwargs == {"model": "orchestrator"}
     workflow_lines = system.content.split("registered task types:\n")[1].split("\n\n")[0]
     assert workflow_lines.splitlines() == [f"- {registered.value}" for registered in registry]
     assert json.loads(snapshot.content) == {
@@ -274,12 +272,11 @@ async def test_telegram_routes_through_registry_and_graph(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("decision", [None, RoutingDecision(plan=None)])
 async def test_routing_abstention_replies_before_child_creation(
-    graph_runtime_dependencies, telegram_host, monkeypatch, decision
+    graph_runtime_dependencies, telegram_host, monkeypatch
 ):
     dependencies = graph_runtime_dependencies
-    dependencies.planner.ainvoke.return_value = decision
+    dependencies.model.ainvoke.return_value = AIMessage("null")
     async with telegram_host.app.router.lifespan_context(telegram_host.app):
         lookup = track_registry_lookups(telegram_host.assistant, monkeypatch)
         reply = await run_telegram_message(telegram_host.application, text="Can you do it?")
@@ -299,7 +296,7 @@ async def test_telegram_rejects_non_owner_before_routing(graph_runtime_dependenc
         reply = await run_telegram_message(telegram_host.application, text="Hello.", user_id=2)
 
     reply.assert_not_awaited()
-    dependencies.planner.ainvoke.assert_not_awaited()
+    dependencies.model.ainvoke.assert_not_awaited()
     dependencies.create_agent.assert_not_called()
 
 

@@ -7,11 +7,9 @@ from app.context.models.context import RoutingContext
 
 class LayaClassifier:
     def __init__(
-        self, client: httpx.AsyncClient, *, model: str, min_confidence: float
+        self, client: httpx.AsyncClient
     ) -> None:
         self._client = client
-        self._model = model
-        self._min_confidence = min_confidence
 
     async def classify(self, routing_context: RoutingContext) -> LayaOutput:
         questions = {
@@ -42,7 +40,6 @@ class LayaClassifier:
         response = await self._client.post(
             "/v1/systemone",
             json={
-                "model": self._model,
                 "min_confidence": self._min_confidence,
                 "state": routing_context.model_dump(mode="json"),
                 "questions": questions,

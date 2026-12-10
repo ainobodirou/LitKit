@@ -56,8 +56,9 @@ Rules:
 - Use external capabilities for live systems instead of treating
   their current state as stored context.
 - Do not answer the user's request.
-- Return the task and sources in plan. Set plan to null when the
-  request needs clarification before a route can be chosen.
+- Return only JSON. For a route, return an object with task_type (a string)
+  and sources (an array of strings). When the request needs clarification
+  before a route can be chosen, return the JSON literal null.
 """.strip()
 
 
