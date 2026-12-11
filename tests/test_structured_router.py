@@ -29,26 +29,33 @@ def laya_output():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("recent_abstention", [None, "abstained"])
-async def test_laya_route_maps_positive_hints_without_building_planner(laya_output, recent_abstention):
+@pytest.mark.parametrize("min_confidence", [0.75, 0.80])
+async def test_laya_route_maps_positive_hints_without_building_planner(
+    laya_output, recent_abstention, min_confidence
+):
     laya_output.answers.use_recent_messages.abstention = recent_abstention
+    laya_output.answers.use_recent_messages.noul = 0.77
     classifier = Mock(classify=AsyncMock(return_value=laya_output))
     model = Mock(ainvoke=AsyncMock())
-    router = StructuredRequestRouter(model, classifier, registered_tasks=tuple(TaskType))
+    router = StructuredRequestRouter(
+        model, classifier, registered_tasks=tuple(TaskType), min_confidence=min_confidence
+    )
     context = RoutingContext(current_request="Check my Friday appointments.")
 
     plan = await router.route(context)
 
-    sources = (ContextSource.RECENT_MESSAGES,) if recent_abstention is None else ()
+    sources = (ContextSource.RECENT_MESSAGES,) if recent_abstention is None and min_confidence == 0.75 else ()
     assert plan == ContextPlan(task_type=TaskType.CALENDAR, sources=sources)
     classifier.classify.assert_awaited_once_with(context)
     model.ainvoke.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", ["connection", "decoding", "uncertain", "abstained", "low_probability", "unregistered"])
+@pytest.mark.parametrize("reason", ["connection", "decoding", "uncertain", "abstained", "low_probability", "raised_threshold", "unregistered"])
 async def test_unusable_laya_response_falls_back_to_structured_planner(laya_output, reason):
     classifier = Mock(classify=AsyncMock(return_value=laya_output))
     tasks = tuple(TaskType)
+    min_confidence = 0.80
     if reason == "connection":
         classifier.classify.side_effect = httpx.ConnectError("offline")
     elif reason == "decoding":
@@ -60,12 +67,16 @@ async def test_unusable_laya_response_falls_back_to_structured_planner(laya_outp
         laya_output.answers.intent.abstention = "abstained"
     elif reason == "low_probability":
         laya_output.answers.intent.probabilities = {"calendar": 0.79, "general_chat": 0.11, "uncertain": 0.1}
+    elif reason == "raised_threshold":
+        min_confidence = 0.81
     else:
         tasks = (TaskType.GENERAL_CHAT,)
 
     fallback = ContextPlan(task_type=TaskType.GENERAL_CHAT, sources=())
     model = Mock(ainvoke=AsyncMock(return_value=AIMessage(fallback.model_dump_json())))
-    router = StructuredRequestRouter(model, classifier, registered_tasks=tasks)
+    router = StructuredRequestRouter(
+        model, classifier, registered_tasks=tasks, min_confidence=min_confidence
+    )
     context = RoutingContext(current_request="What about Friday?")
 
     assert await router.route(context) == fallback

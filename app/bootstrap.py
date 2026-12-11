@@ -32,11 +32,13 @@ from app.storage.duckdb.memories import DuckDBMemoryRepo
 async def create_runtime(settings: Settings, *, evaluator: OutcomeEvaluator,) -> AsyncGenerator[AssistantService, None]:
     async with AsyncExitStack() as resources:
         litellm = await resources.enter_async_context(LiteLLMClient(settings))
-        laya_client = await resources.enter_async_context(AsyncClient(base_url=settings.laya_base_url))
+        laya_client = await resources.enter_async_context(
+            AsyncClient(base_url=settings.laya_base_url, timeout=settings.laya_timeout)
+        )
         classifier = LayaClassifier(laya_client)
         model = _build_model(settings, litellm)
         registry = _build_task_registry(settings, model)
-        policies = policies_for_tasks(registry.keys())
+        policies = policies_for_tasks(registry.keys(), max_memories=settings.context_max_memories)
 
         router = StructuredRequestRouter(model = model,
                 request_classifier=classifier,
@@ -49,17 +51,21 @@ async def create_runtime(settings: Settings, *, evaluator: OutcomeEvaluator,) ->
         resolver = ContextResolver(
             router=router,
             policies=policies,
-            embedding_service=TextEmbeddingService(),
+            embedding_service=TextEmbeddingService(model_name=settings.embedding_model),
             memory_repo=DuckDBMemoryRepo(conn=database.conn),
         )
         orchestrator = build_orchestrator_graph(
-            OrchestrationNodes(child_factory=ChildFactory()),
+            OrchestrationNodes(
+                child_factory=ChildFactory(),
+                soft_token_budget=settings.context_soft_token_budget,
+            ),
             evaluator=evaluator,
         )
         yield AssistantService(
             context_resolver=resolver,
             orchestrator=orchestrator,
             task_registry=registry,
+            max_attempts=settings.workflow_max_attempts,
         )
 
 
@@ -71,7 +77,7 @@ def _build_model(settings: Settings, litellm: LiteLLMClient) -> BaseChatModel:
         model="orchestrator",
         temperature=settings.assistant_temp,
         timeout=litellm.timeout,
-        max_retries=0,
+        max_retries=settings.litellm_max_retries,
         use_responses_api=False,
     )
 

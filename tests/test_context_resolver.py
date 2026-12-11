@@ -12,9 +12,11 @@ from app.llm.embeddings import EmbeddingService
 
 
 def test_policies_for_tasks_only_returns_registered_task_policies():
-    policies = policies_for_tasks((TaskType.GENERAL_CHAT,))
+    policies = policies_for_tasks((TaskType.GENERAL_CHAT,), max_memories=4)
 
-    assert policies == {TaskType.GENERAL_CHAT: TASK_POLICIES[TaskType.GENERAL_CHAT]}
+    assert tuple(policies) == (TaskType.GENERAL_CHAT,)
+    assert policies[TaskType.GENERAL_CHAT].max_memories == 4
+    assert policies[TaskType.GENERAL_CHAT].allowed_sources == TASK_POLICIES[TaskType.GENERAL_CHAT].allowed_sources
 
 
 @pytest.fixture
@@ -25,7 +27,7 @@ def context_dependencies():
     resolver = ContextResolver(
         router=router,
         embedding_service=embedding_service,
-        policies=TASK_POLICIES,
+        policies=policies_for_tasks(TASK_POLICIES, max_memories=3),
         memory_repo=repo,
     )
     return resolver, router, embedding_service, repo
@@ -68,7 +70,7 @@ async def test_resolver_applies_context_plan(context_dependencies, task, sources
         repo.find_relevant.assert_awaited_once_with(
             embedding_model="test-embedding-model",
             query_embedding=vector,
-            limit=TASK_POLICIES[task].max_memories,
+            limit=3,
         )
         assert packet.memories == (memory,)
     else:

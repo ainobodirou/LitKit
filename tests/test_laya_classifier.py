@@ -12,12 +12,13 @@ from app.llm.laya_classifier import LayaClassifier
 
 @pytest.fixture
 def laya_settings(monkeypatch):
-    for name in ("LAYA_BASE_URL", "LAYA_MODEL", "LAYA_MIN_CONFIDENCE"):
+    for name in ("LAYA_BASE_URL", "LAYA_MIN_CONFIDENCE"):
         monkeypatch.delenv(name, raising=False)
 
     def build(**overrides):
         return Settings(
             _env_file=None,
+            litellm_base_url="http://gateway.test/v1",
             litellm_api_key="test-key",
             telegram_bot_token="test-token",
             google_oauth_credentials="credentials.json",
@@ -32,7 +33,6 @@ def test_laya_settings_defaults(laya_settings):
     settings = laya_settings()
 
     assert settings.laya_base_url == "http://127.0.0.1:8000"
-    assert settings.laya_model == "multilingual"
     assert settings.laya_min_confidence == 0.80
 
 
@@ -80,8 +80,6 @@ async def test_classify_sends_configured_request_and_returns_typed_answers(
     has_pending_workflow, laya_settings, monkeypatch, response_payload
 ):
     monkeypatch.setenv("LAYA_BASE_URL", "http://laya.internal:8000")
-    monkeypatch.setenv("LAYA_MODEL", "litkit-multilingual")
-    monkeypatch.setenv("LAYA_MIN_CONFIDENCE", "0.87")
     settings = laya_settings()
     history = [{"role": "assistant", "text": "What day should I check?"}]
     pending = {"task_type": "calendar", "awaiting": "date"}
@@ -111,9 +109,7 @@ async def test_classify_sends_configured_request_and_returns_typed_answers(
         transport=httpx.MockTransport(respond),
         headers={"Authorization": "Bearer test-key"},
     ) as client:
-        classifier: RequestClassifier = LayaClassifier(
-            client, min_confidence=settings.laya_min_confidence
-        )
+        classifier: RequestClassifier = LayaClassifier(client)
         output = await classifier.classify(context)
         assert not client.is_closed
 
@@ -122,7 +118,7 @@ async def test_classify_sends_configured_request_and_returns_typed_answers(
     assert request.headers["Authorization"] == "Bearer test-key"
     body = json.loads(request.content)
     assert "model" not in body
-    assert body["min_confidence"] == 0.87
+    assert "min_confidence" not in body
     assert body["state"] == {
         "current_request": context.current_request,
         "recent_messages": history if has_pending_workflow else None,
@@ -157,7 +153,7 @@ def classify():
             transport=httpx.MockTransport(handler),
             follow_redirects=True,
         ) as client:
-            classifier = LayaClassifier(client, min_confidence=0.8)
+            classifier = LayaClassifier(client)
             context = RoutingContext(current_request="Check Friday.", pending_workflow=pending_workflow)
             return await classifier.classify(context)
 

@@ -40,7 +40,6 @@ class LayaClassifier:
         response = await self._client.post(
             "/v1/systemone",
             json={
-                "min_confidence": self._min_confidence,
                 "state": routing_context.model_dump(mode="json"),
                 "questions": questions,
             },

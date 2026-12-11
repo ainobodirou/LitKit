@@ -6,6 +6,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import TypeAdapter
 
 from app.assistant.prompts import CONTEXT_PLANNER_PROMPT
+from app.config import DEFAULT_LAYA_MIN_CONFIDENCE
 from app.context.classifier import RequestClassifier
 from app.context.models.context import (
     ContextPlan,
@@ -28,7 +29,7 @@ class StructuredRequestRouter:
         request_classifier: RequestClassifier | None = None,
         *,
         registered_tasks: Collection[TaskType],
-        min_confidence: float = 0.80,
+        min_confidence: float = DEFAULT_LAYA_MIN_CONFIDENCE,
     ) -> None:
         self._model = model
         self._request_classifier = request_classifier

@@ -7,9 +7,11 @@ class TelegramBotService:
     def __init__(
             self,
             *,
-            application: Application
+            application: Application,
+            drop_pending_updates: bool,
     ) -> None:
         self._application = application
+        self._drop_pending_updates = drop_pending_updates
 
     async def start(self) -> None:
         updater = self._application.updater
@@ -26,7 +28,7 @@ class TelegramBotService:
             await self._application.bot.shutdown()
             raise
         await updater.start_polling(
-            drop_pending_updates=True,
+            drop_pending_updates=self._drop_pending_updates,
         )
         await self._application.start()
         bot = self._application.bot

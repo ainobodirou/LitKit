@@ -36,7 +36,10 @@ def create_telegram_app(settings: Settings, *, evaluator: OutcomeEvaluator) -> F
                 assistant=assistant,
                 owner_user_id=settings.telegram_owner_user_id,
             )
-            telegram = TelegramBotService(application=application)
+            telegram = TelegramBotService(
+                application=application,
+                drop_pending_updates=settings.telegram_drop_pending_updates,
+            )
             try:
                 await telegram.start()
                 yield

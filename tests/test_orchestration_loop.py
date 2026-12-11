@@ -45,7 +45,7 @@ def run_setup():
     child.ainvoke = AsyncMock(side_effect=invoke_child)
     factory = Mock(spec=ChildFactory)
     factory.build.return_value = child
-    nodes = OrchestrationNodes(child_factory=factory)
+    nodes = OrchestrationNodes(child_factory=factory, soft_token_budget=5_000)
     evaluator = Mock()
     evaluator.evaluate = AsyncMock()
     configuration = TaskConfiguration(
@@ -116,7 +116,7 @@ async def test_child_factory_puts_feedback_in_model_messages_once(run_setup):
     state["configuration"] = replace(
         state["configuration"], model=model, open_tools=open_tools, approved_tool_ids=()
     )
-    nodes = OrchestrationNodes(child_factory=ChildFactory())
+    nodes = OrchestrationNodes(child_factory=ChildFactory(), soft_token_budget=5_000)
     feedback = "Include the timezone."
     evaluator.evaluate.side_effect = [
         EvaluationDecision("repair", feedback=feedback),

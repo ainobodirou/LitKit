@@ -15,10 +15,12 @@ class AssistantService:
         context_resolver: ContextResolver,
         orchestrator: CompiledStateGraph,
         task_registry: Mapping[TaskType, TaskConfiguration],
+        max_attempts: int,
     ) -> None:
         self._context_resolver = context_resolver
         self._orchestrator = orchestrator
         self._task_registry = dict(task_registry)
+        self._max_attempts = max_attempts
 
     async def respond(
         self,
@@ -36,7 +38,7 @@ class AssistantService:
             "ctx_packet": packet,
             "configuration": configuration,
             "feedback": None,
-            "max_attempts": 2,
+            "max_attempts": self._max_attempts,
         }
         result = await self._orchestrator.ainvoke(state)
         return result["reply"]

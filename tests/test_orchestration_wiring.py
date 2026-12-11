@@ -1,6 +1,7 @@
 import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock
 
@@ -103,6 +104,11 @@ def graph_runtime_dependencies(monkeypatch):
     create_agent = Mock(return_value=child)
     evaluator = SimpleNamespace(evaluate=AsyncMock(return_value=EvaluationDecision("accept")))
     compile_graph = Mock(wraps=bootstrap.build_orchestrator_graph)
+    def laya_unavailable(request):
+        raise httpx.ConnectError("offline Laya fixture", request=request)
+
+    laya_client = Mock(wraps=partial(httpx.AsyncClient, transport=httpx.MockTransport(laya_unavailable)))
+    monkeypatch.setattr(bootstrap, "AsyncClient", laya_client)
     monkeypatch.setattr(bootstrap, "ChatOpenAI", Mock(return_value=model))
     monkeypatch.setattr(
         bootstrap, "create_mcp_client", Mock(return_value=SimpleNamespace(session=open_session))
@@ -116,7 +122,15 @@ def graph_runtime_dependencies(monkeypatch):
 
     settings = Settings(
         _env_file=None,
+        litellm_base_url="http://gateway.test/v1",
         litellm_api_key="unused",
+        litellm_timeout=23.0,
+        litellm_max_retries=1,
+        laya_timeout=2.5,
+        workflow_max_attempts=4,
+        context_soft_token_budget=2_000,
+        context_max_memories=6,
+        embedding_model="configured-embedding-model",
         telegram_bot_token="123456:offline-test",
         telegram_owner_user_id=1,
         google_oauth_credentials="unused-credentials.json",
@@ -127,7 +141,7 @@ def graph_runtime_dependencies(monkeypatch):
         evaluator=evaluator, compile_graph=compile_graph, events=events,
         open_session=open_session, load_mcp_tools=load_mcp_tools, session=session,
         calendar_tools=calendar_tools, create_agent=create_agent, child=child,
-        repo=repo, memory=memory,
+        repo=repo, memory=memory, laya_client=laya_client,
     )
 
 
@@ -216,6 +230,17 @@ async def test_telegram_routes_through_registry_and_graph(
         dependencies.open_session.assert_not_called()
         registry = assistant._task_registry
         bootstrap.ChatOpenAI.assert_called_once()
+        model_options = bootstrap.ChatOpenAI.call_args.kwargs
+        assert model_options["timeout"].read == 23.0
+        assert model_options["max_retries"] == 1
+        dependencies.laya_client.assert_called_once_with(
+            base_url=dependencies.settings.laya_base_url, timeout=2.5
+        )
+        bootstrap.TextEmbeddingService.assert_called_once_with(model_name="configured-embedding-model")
+        nodes = dependencies.compile_graph.call_args.args[0]
+        assert nodes._soft_token_budget == 2_000
+        invoke = AsyncMock(wraps=assistant._orchestrator.ainvoke)
+        monkeypatch.setattr(assistant._orchestrator, "ainvoke", invoke)
         assert all(configuration.model is dependencies.model for configuration in registry.values())
         lookup = track_registry_lookups(assistant, monkeypatch)
 
@@ -234,6 +259,7 @@ async def test_telegram_routes_through_registry_and_graph(
     reply.assert_awaited_once_with("Final reply")
     dependencies.evaluator.evaluate.assert_awaited_once()
     lookup.assert_called_once_with(task)
+    assert invoke.await_args.args[0]["max_attempts"] == 4
     assert set(registry) == {TaskType.CALENDAR, TaskType.GENERAL_CHAT}
     system, snapshot = dependencies.model.ainvoke.await_args.args[0]
     assert dependencies.model.ainvoke.await_args.kwargs == {"model": "orchestrator"}
@@ -262,6 +288,7 @@ async def test_telegram_routes_through_registry_and_graph(
     assert ("assistant: Which date works?" in prompt) == is_calendar
     assert (memory_text in prompt) == is_calendar
     if is_calendar:
+        assert dependencies.repo.find_relevant.await_args.kwargs["limit"] == 6
         dependencies.open_session.assert_called_once_with("calendar")
         dependencies.load_mcp_tools.assert_awaited_once_with(dependencies.session)
         assert dependencies.events == ["opened", "loaded", "closed"]
@@ -354,7 +381,7 @@ async def test_telegram_closes_bot_when_application_initialization_fails():
     )
 
     with pytest.raises(RuntimeError, match="initialize"):
-        await TelegramBotService(application=application).start()
+        await TelegramBotService(application=application, drop_pending_updates=True).start()
 
     application.bot.shutdown.assert_awaited_once()
     application.updater.start_polling.assert_not_awaited()

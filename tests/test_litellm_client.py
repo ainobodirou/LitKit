@@ -64,6 +64,34 @@ async def test_proxy_uses_virtual_key_and_ordered_aliases(
 
 
 @pytest.mark.asyncio
+async def test_gateway_uses_alias_order_and_timeout_from_environment(proxy_settings, monkeypatch):
+    monkeypatch.setenv("LITELLM_ORCHESTRATOR_MODELS", '["home-primary", "home-fallback"]')
+    monkeypatch.setenv("LITELLM_TIMEOUT", "12.5")
+    settings = Settings(
+        _env_file=None,
+        litellm_base_url=proxy_settings.litellm_base_url,
+        litellm_api_key=proxy_settings.litellm_api_key,
+        telegram_bot_token=proxy_settings.telegram_bot_token,
+        google_oauth_credentials=proxy_settings.google_oauth_credentials,
+        google_calendar_mcp_token_path=proxy_settings.google_calendar_mcp_token_path,
+    )
+    models = []
+
+    def respond(request):
+        model = json.loads(request.content)["model"]
+        models.append(model)
+        assert request.extensions["timeout"]["read"] == 12.5
+        if model == "home-primary":
+            return httpx.Response(503)
+        return httpx.Response(200, json={"model": model})
+
+    async with LiteLLMClient(settings, transport=httpx.MockTransport(respond)) as client:
+        assert await client.chat_completions("orchestrator", []) == {"model": "home-fallback"}
+
+    assert models == ["home-primary", "home-fallback"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [408, 429, 500, 599, httpx.ConnectError, httpx.ReadTimeout])
 async def test_transient_failures_advance_to_the_next_alias(proxy_settings, failure):
     models = []

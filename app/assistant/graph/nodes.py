@@ -23,7 +23,6 @@ from app.assistant.state.orchestrator import (
 from app.assistant.prompts import CONTEXT_DISTILLATION_PROMPT, RETRIEVAL_DECISION_PROMPT
 from app.context.models.context import ContextSource, TaskType
 
-SOFT_TOKEN_BUDGET = 5_000
 ESTIMATED_BYTES_PER_TOKEN = 4
 CALENDAR_WRITE_TOOLS = frozenset({"create-event", "update-event", "respond-to-event"})
 
@@ -38,9 +37,9 @@ class RetrievalDecision(BaseModel):
 #Count payload tokens using conventional rule for ienglish prose: 4 characters per token 
 #Needs calibration in v2 and handling other languages comparably
 
-def exceeds_budget(context: PreparedContext) -> bool:
+def exceeds_budget(context: PreparedContext, *, soft_token_budget: int) -> bool:
     payload = json.dumps(asdict(context), ensure_ascii=False, separators=(",", ":"))
-    return len(payload.encode("utf-8")) > SOFT_TOKEN_BUDGET * ESTIMATED_BYTES_PER_TOKEN
+    return len(payload.encode("utf-8")) > soft_token_budget * ESTIMATED_BYTES_PER_TOKEN
 
 
 async def _compact_text(
@@ -129,8 +128,10 @@ class OrchestrationNodes(IOrchestrationGraph):
         self,
         *,
         child_factory: ChildFactory,
+        soft_token_budget: int,
     ) -> None:
         self._child_factory = child_factory
+        self._soft_token_budget = soft_token_budget
 
     ##(Optional LLM reasoning step) Review the context packet, enrich or skip based on model response
     async def review_and_retrieve(self, state: OrchestratorState) -> dict[str, object]:
@@ -196,7 +197,7 @@ class OrchestrationNodes(IOrchestrationGraph):
             recent_messages=packet.recent_messages,
             memory_texts=tuple(memory.content for memory in packet.memories),
         )
-        if not exceeds_budget(prepared):
+        if not exceeds_budget(prepared, soft_token_budget=self._soft_token_budget):
             return {"prepared_context": prepared}
 
         if retrieved and retrieved.text:
@@ -205,7 +206,7 @@ class OrchestrationNodes(IOrchestrationGraph):
             )
             prepared = replace(prepared, retrieved_context=replace(retrieved, text=compacted))
 
-        if exceeds_budget(prepared):
+        if exceeds_budget(prepared, soft_token_budget=self._soft_token_budget):
             compacted = await _compact_text(
                 configuration, prepared, "current_request", prepared.current_request
             )

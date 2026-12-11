@@ -4,27 +4,29 @@ from typing import Any
 
 import httpx
 
-from app.config import Settings
-from app.llm.models import ModelType
+from app.config import InferenceSettings
 
 
 class LiteLLMClient(httpx.AsyncClient):
-    """Share a proxy connection pool and resolve model aliases at the HTTP boundary."""
+    """Share a gateway connection pool and resolve model aliases at the HTTP boundary."""
 
     def __init__(
         self,
-        settings: Settings,
+        settings: InferenceSettings,
         *,
-        model_types: ModelType | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         super().__init__(
             base_url=settings.litellm_base_url,
             headers={"Authorization": f"Bearer {settings.litellm_api_key.get_secret_value()}"},
-            timeout=60.0,
+            timeout=settings.litellm_timeout,
             transport=transport,
         )
-        self._model_types = model_types if model_types is not None else ModelType()
+        self._aliases = {
+            "orchestrator": settings.litellm_orchestrator_models,
+            "child": settings.litellm_specialist_models,
+            "distiller": settings.litellm_distiller_models,
+        }
         self._completion_url = self.base_url.join("chat/completions")
 
     async def chat_completions(
@@ -52,7 +54,7 @@ class LiteLLMClient(httpx.AsyncClient):
 
         payload = json.loads(await request.aread())
         model_type = payload.get("model")
-        aliases = self._model_types.aliases.get(model_type, ()) if isinstance(model_type, str) else ()
+        aliases = self._aliases.get(model_type, ()) if isinstance(model_type, str) else ()
         if not aliases:
             raise ValueError(f"No LiteLLM aliases configured for model type {model_type!r}.")
 

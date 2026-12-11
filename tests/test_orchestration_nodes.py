@@ -18,7 +18,7 @@ from app.context.resolver import ContextResolver
 
 @pytest.fixture
 def nodes():
-    return OrchestrationNodes(child_factory=Mock(spec=ChildFactory))
+    return OrchestrationNodes(child_factory=Mock(spec=ChildFactory), soft_token_budget=5_000)
 
 
 @pytest.fixture
