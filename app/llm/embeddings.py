@@ -1,4 +1,3 @@
-from sentence_transformers import SentenceTransformer
 from typing import Protocol 
 from numpy import ndarray
 import asyncio
@@ -34,6 +33,8 @@ class TextEmbeddingService:
             *,
             model_name: str,
     ) -> None:
+        from sentence_transformers import SentenceTransformer
+
         self._model_name = model_name
         self._model = SentenceTransformer(self._model_name)
         _dimensions = self._model.get_embedding_dimension()

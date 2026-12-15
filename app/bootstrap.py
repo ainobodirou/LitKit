@@ -14,7 +14,7 @@ from app.assistant.graph.nodes import OrchestrationNodes, OutcomeEvaluator
 from app.assistant.graph.workflow import build_orchestrator_graph
 from app.assistant.models.graph import TaskConfiguration
 from app.assistant.prompts import CALENDAR_PROMPT, FALLBACK_PROMPT
-from app.config import Settings
+from app.config import RoutingSettings, Settings
 from app.context.models.context import TaskType
 from app.context.policies import policies_for_tasks
 from app.context.resolver import ContextResolver
@@ -29,14 +29,20 @@ from app.storage.duckdb.memories import DuckDBMemoryRepo
 
 
 @asynccontextmanager
-async def create_runtime(settings: Settings, *, evaluator: OutcomeEvaluator,) -> AsyncGenerator[AssistantService, None]:
+async def open_routing_clients(
+    settings: RoutingSettings,
+) -> AsyncGenerator[tuple[BaseChatModel, LayaClassifier], None]:
+    async with (
+        LiteLLMClient(settings) as litellm,
+        AsyncClient(base_url=settings.laya_base_url, timeout=settings.laya_timeout) as laya,
+    ):
+        yield _build_model(settings, litellm), LayaClassifier(laya)
+
+
+@asynccontextmanager
+async def create_runtime(settings: Settings, *, evaluator: OutcomeEvaluator) -> AsyncGenerator[AssistantService, None]:
     async with AsyncExitStack() as resources:
-        litellm = await resources.enter_async_context(LiteLLMClient(settings))
-        laya_client = await resources.enter_async_context(
-            AsyncClient(base_url=settings.laya_base_url, timeout=settings.laya_timeout)
-        )
-        classifier = LayaClassifier(laya_client)
-        model = _build_model(settings, litellm)
+        model, classifier = await resources.enter_async_context(open_routing_clients(settings))
         registry = _build_task_registry(settings, model)
         policies = policies_for_tasks(registry.keys(), max_memories=settings.context_max_memories)
 
@@ -69,7 +75,7 @@ async def create_runtime(settings: Settings, *, evaluator: OutcomeEvaluator,) ->
         )
 
 
-def _build_model(settings: Settings, litellm: LiteLLMClient) -> BaseChatModel:
+def _build_model(settings: RoutingSettings, litellm: LiteLLMClient) -> BaseChatModel:
     return ChatOpenAI(
         base_url=settings.litellm_base_url,
         api_key=settings.litellm_api_key.get_secret_value(),

@@ -50,3 +50,32 @@ def create_telegram_app(settings: Settings, *, evaluator: OutcomeEvaluator) -> F
 
 
 app = _create_app()
+
+
+def main() -> None:
+    import asyncio
+    import json
+    from logging.config import dictConfig
+    from pathlib import Path
+
+    from pydantic import ValidationError
+
+    from app.config import RoutingSettings
+    from app.routing_harness import run_routing_harness
+
+    dictConfig(json.loads(Path(__file__).with_name("logging.json").read_text(encoding="utf-8")))
+    try:
+        settings = RoutingSettings()
+    except ValidationError as error:
+        raise SystemExit(str(error)) from None
+    if settings.telegram_owner_user_id is None:
+        raise SystemExit("Set TELEGRAM_OWNER_USER_ID to use the Telegram routing harness.")
+
+    try:
+        asyncio.run(run_routing_harness(settings))
+    except KeyboardInterrupt:
+        logging.getLogger(__name__).info("Routing harness stopped")
+
+
+if __name__ == "__main__":
+    main()

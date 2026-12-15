@@ -9,7 +9,7 @@ from langchain_openai import ChatOpenAI
 
 from app.assistant.childfactory import ChildFactory
 from app.assistant.models.graph import TaskConfiguration
-from app.config import Settings
+from app.config import InferenceSettings
 from app.context.models.context import ContextPlan, RoutingContext, TaskType
 from app.llm.litellm_client import LiteLLMClient
 from app.llm.structured_router import StructuredRequestRouter
@@ -17,28 +17,26 @@ from app.llm.structured_router import StructuredRequestRouter
 
 @pytest.fixture
 def proxy_settings():
-    return Settings(
+    return InferenceSettings(
         _env_file=None,
         litellm_base_url="http://litellm.test/proxy/v1",
         litellm_api_key="test-virtual-key",
-        telegram_bot_token="unused",
-        google_oauth_credentials="unused.json",
-        google_calendar_mcp_token_path="unused-token.json",
+        litellm_orchestrator_model="mock-orchestrator",
+        litellm_specialist_model="mock-specialist",
+        litellm_distiller_model="mock-distiller",
     )
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("model_type", "primary", "fallback"),
+    ("model_type", "alias"),
     [
-        ("child", "litkit_specialist", "litkit_specialsit_fb"),
-        ("orchestrator", "litkit_orcehstrator", "litkit_orcehstrator_fb"),
-        ("distiller", "litkit_distiller", "litkit_distiller_fb"),
+        ("child", "mock-specialist"),
+        ("orchestrator", "mock-orchestrator"),
+        ("distiller", "mock-distiller"),
     ],
 )
-async def test_proxy_uses_virtual_key_and_ordered_aliases(
-    proxy_settings, model_type, primary, fallback
-):
+async def test_proxy_uses_virtual_key_and_configured_alias(proxy_settings, model_type, alias):
     models = []
     messages = [{"role": "user", "content": "Hello"}]
 
@@ -50,71 +48,37 @@ async def test_proxy_uses_virtual_key_and_ordered_aliases(
         assert body["messages"] == messages
         assert body["temperature"] == 0.3
         models.append(body["model"])
-        if body["model"] == primary:
-            return httpx.Response(503)
         return httpx.Response(200, json={"model": body["model"]})
 
     async with LiteLLMClient(proxy_settings, transport=httpx.MockTransport(handle)) as client:
-        result = await client.chat_completions(model_type, messages, temperature=0.3)
-        assert result["model"] == fallback
+        assert await client.chat_completions(model_type, messages, temperature=0.3) == {"model": alias}
         assert not client.is_closed
 
-    assert models == [primary, fallback]
+    assert models == [alias]
     assert client.is_closed
 
 
 @pytest.mark.asyncio
-async def test_gateway_uses_alias_order_and_timeout_from_environment(proxy_settings, monkeypatch):
-    monkeypatch.setenv("LITELLM_ORCHESTRATOR_MODELS", '["home-primary", "home-fallback"]')
+async def test_gateway_uses_alias_and_timeout_from_environment(proxy_settings, monkeypatch):
+    monkeypatch.setenv("LITELLM_ORCHESTRATOR_MODEL", "home-orchestrator")
     monkeypatch.setenv("LITELLM_TIMEOUT", "12.5")
-    settings = Settings(
+    settings = InferenceSettings(
         _env_file=None,
         litellm_base_url=proxy_settings.litellm_base_url,
         litellm_api_key=proxy_settings.litellm_api_key,
-        telegram_bot_token=proxy_settings.telegram_bot_token,
-        google_oauth_credentials=proxy_settings.google_oauth_credentials,
-        google_calendar_mcp_token_path=proxy_settings.google_calendar_mcp_token_path,
     )
-    models = []
 
     def respond(request):
-        model = json.loads(request.content)["model"]
-        models.append(model)
         assert request.extensions["timeout"]["read"] == 12.5
-        if model == "home-primary":
-            return httpx.Response(503)
-        return httpx.Response(200, json={"model": model})
+        return httpx.Response(200, json={"model": json.loads(request.content)["model"]})
 
     async with LiteLLMClient(settings, transport=httpx.MockTransport(respond)) as client:
-        assert await client.chat_completions("orchestrator", []) == {"model": "home-fallback"}
-
-    assert models == ["home-primary", "home-fallback"]
+        assert await client.chat_completions("orchestrator", []) == {"model": "home-orchestrator"}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", [408, 429, 500, 599, httpx.ConnectError, httpx.ReadTimeout])
-async def test_transient_failures_advance_to_the_next_alias(proxy_settings, failure):
-    models = []
-
-    def handle(request):
-        model = json.loads(request.content)["model"]
-        models.append(model)
-        if model == "litkit_distiller":
-            if isinstance(failure, int):
-                return httpx.Response(failure)
-            raise failure("unavailable", request=request)
-        return httpx.Response(200, json={"model": model})
-
-    async with LiteLLMClient(proxy_settings, transport=httpx.MockTransport(handle)) as client:
-        result = await client.chat_completions("distiller", [])
-
-    assert models == ["litkit_distiller", "litkit_distiller_fb"]
-    assert result["model"] == "litkit_distiller_fb"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("status", [400, 401, 403, 404])
-async def test_non_transient_status_raises_without_fallback(proxy_settings, status):
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 408, 429, 503])
+async def test_gateway_status_error_propagates_after_one_request(proxy_settings, status):
     models = []
 
     def handle(request):
@@ -126,29 +90,27 @@ async def test_non_transient_status_raises_without_fallback(proxy_settings, stat
             await client.chat_completions("child", [])
 
     assert error.value.response.status_code == status
-    assert models == ["litkit_specialist"]
+    assert models == ["mock-specialist"]
 
 
 @pytest.mark.asyncio
-async def test_exhausted_aliases_raise_last_httpx_error(proxy_settings):
+@pytest.mark.parametrize("failure", [httpx.ConnectError, httpx.ReadTimeout])
+async def test_gateway_connection_error_propagates_after_one_request(proxy_settings, failure):
     models = []
 
     def handle(request):
-        model = json.loads(request.content)["model"]
-        models.append(model)
-        if model == "litkit_specialist":
-            return httpx.Response(503)
-        raise httpx.ReadTimeout("fallback timed out", request=request)
+        models.append(json.loads(request.content)["model"])
+        raise failure("gateway unavailable", request=request)
 
     async with LiteLLMClient(proxy_settings, transport=httpx.MockTransport(handle)) as client:
-        with pytest.raises(httpx.ReadTimeout, match="fallback timed out"):
-            await client.chat_completions("child", [])
+        with pytest.raises(failure, match="gateway unavailable"):
+            await client.chat_completions("distiller", [])
 
-    assert models == ["litkit_specialist", "litkit_specialsit_fb"]
+    assert models == ["mock-distiller"]
 
 
 @pytest.mark.asyncio
-async def test_invalid_success_response_does_not_trigger_fallback(proxy_settings):
+async def test_invalid_success_response_raises_decoding_error(proxy_settings):
     models = []
 
     def handle(request):
@@ -159,7 +121,7 @@ async def test_invalid_success_response_does_not_trigger_fallback(proxy_settings
         with pytest.raises(httpx.DecodingError):
             await client.chat_completions("child", [])
 
-    assert models == ["litkit_specialist"]
+    assert models == ["mock-specialist"]
 
 
 @pytest.mark.asyncio
@@ -196,20 +158,16 @@ async def test_shared_model_uses_aliases_for_routing_distillation_and_tool_calls
         body = json.loads(request.content)
         model = body["model"]
         models.append(model)
-        if model in {"litkit_orcehstrator", "litkit_orcehstrator_fb"}:
+        if model == "mock-orchestrator":
             assert "tools" not in body
             assert "tool_choice" not in body
-        if model == "litkit_orcehstrator":
-            return httpx.Response(503)
-        if model == "litkit_orcehstrator_fb":
             plan = ContextPlan(task_type=TaskType.CALENDAR, sources=())
             return completion(model, {"role": "assistant", "content": plan.model_dump_json()}, "stop")
-        if model == "litkit_distiller":
+        if model == "mock-distiller":
             return completion(model, {"role": "assistant", "content": "Distilled."}, "stop")
+        assert model == "mock-specialist"
         if any(message["role"] == "tool" for message in body["messages"]):
             return completion(model, {"role": "assistant", "content": "Calendar is clear."}, "stop")
-        if model == "litkit_specialist":
-            return httpx.Response(429)
         return tool_call(model, "read_calendar", {})
 
     async with LiteLLMClient(proxy_settings, transport=httpx.MockTransport(handle)) as client:
@@ -244,11 +202,9 @@ async def test_shared_model_uses_aliases_for_routing_distillation_and_tool_calls
         assert result["messages"][-1].text == "Calendar is clear."
 
     assert models == [
-        "litkit_orcehstrator",
-        "litkit_orcehstrator_fb",
-        "litkit_distiller",
-        "litkit_specialist",
-        "litkit_specialsit_fb",
-        "litkit_specialist",
+        "mock-orchestrator",
+        "mock-distiller",
+        "mock-specialist",
+        "mock-specialist",
     ]
     assert tool_calls == ["read"]

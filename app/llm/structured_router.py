@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Collection
 
 from httpx import HTTPError
@@ -18,6 +19,8 @@ from app.context.models.context import (
 #    Routes user message to matching task from the task regestry and packages the ContextPlan
 #    classify() talks to Laya decision-model over httpx client. LLM routing is provided as fallback
  
+
+logger = logging.getLogger(__name__)
 
 _ROUTING_RESPONSE = TypeAdapter(ContextPlan | None)
 
@@ -49,6 +52,7 @@ class StructuredRequestRouter:
             output = None
 
         if output is None:
+            logger.info("Laya request failed, trying LiteLLM routing")
             return await self.route_llm(routing_context)
 
         intent = output.answers.intent
@@ -59,6 +63,7 @@ class StructuredRequestRouter:
             or intent.low_confidence
             or intent.probabilities[intent.choice] < self._min_confidence
         ):
+            logger.info("Laya intent was unusable, trying LiteLLM routing")
             return await self.route_llm(routing_context)
 
         hints = (
@@ -73,6 +78,7 @@ class StructuredRequestRouter:
             and answer.abstention != "abstained"
             and not answer.low_confidence
         )
+        logger.info("Laya route: %s", task.value)
         return ContextPlan(task_type=task, sources=sources)
 
     async def route_llm(self, routing_context: RoutingContext) -> ContextPlan | None:
@@ -85,4 +91,6 @@ class StructuredRequestRouter:
             ],
             model="orchestrator",
         )
-        return _ROUTING_RESPONSE.validate_json(response.text)
+        plan = _ROUTING_RESPONSE.validate_json(response.text)
+        logger.info("LiteLLM route: %s", plan.task_type.value if plan else "needs clarification")
+        return plan

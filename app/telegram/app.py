@@ -8,8 +8,8 @@ from telegram.ext import (
     filters,
 )
 
-from app.assistant.AssistantService import AssistantService
 from app.telegram.handlers import (
+    TelegramResponder,
     create_start_handler,
     create_text_handler,
 )
@@ -25,7 +25,7 @@ async def handle_error(
         exc_info=context.error,
     )
 
-def create_application(*, token:str, assistant: AssistantService, owner_user_id:int) -> Application:
+def create_application(*, token:str, assistant: TelegramResponder, owner_user_id: int | None) -> Application:
     application = (
         Application.builder()
         .token(token)

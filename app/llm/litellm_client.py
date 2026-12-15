@@ -23,9 +23,9 @@ class LiteLLMClient(httpx.AsyncClient):
             transport=transport,
         )
         self._aliases = {
-            "orchestrator": settings.litellm_orchestrator_models,
-            "child": settings.litellm_specialist_models,
-            "distiller": settings.litellm_distiller_models,
+            "orchestrator": settings.litellm_orchestrator_model,
+            "child": settings.litellm_specialist_model,
+            "distiller": settings.litellm_distiller_model,
         }
         self._completion_url = self.base_url.join("chat/completions")
 
@@ -54,31 +54,17 @@ class LiteLLMClient(httpx.AsyncClient):
 
         payload = json.loads(await request.aread())
         model_type = payload.get("model")
-        aliases = self._aliases.get(model_type, ()) if isinstance(model_type, str) else ()
-        if not aliases:
-            raise ValueError(f"No LiteLLM aliases configured for model type {model_type!r}.")
+        alias = self._aliases.get(model_type) if isinstance(model_type, str) else None
+        if alias is None:
+            raise ValueError(f"No LiteLLM alias configured for model type {model_type!r}.")
 
         headers = httpx.Headers(request.headers)
         headers.pop("content-length", None)
-
-        def request_for(alias: str) -> httpx.Request:
-            return httpx.Request(
-                request.method,
-                request.url,
-                headers=headers,
-                json={**payload, "model": alias},
-                extensions=request.extensions.copy(),
-            )
-
-        for alias in aliases[:-1]:
-            try:
-                response = await super().send(request_for(alias), **kwargs)
-            except (httpx.TimeoutException, httpx.NetworkError):
-                continue
-
-            status = response.status_code
-            if status not in (408, 429) and not 500 <= status <= 599:
-                return response
-            await response.aclose()
-
-        return await super().send(request_for(aliases[-1]), **kwargs)
+        resolved_request = httpx.Request(
+            request.method,
+            request.url,
+            headers=headers,
+            json={**payload, "model": alias},
+            extensions=request.extensions.copy(),
+        )
+        return await super().send(resolved_request, **kwargs)
