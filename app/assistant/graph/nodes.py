@@ -122,7 +122,7 @@ def _all_calendar_writes_confirmed(
 class OrchestrationNodes(IOrchestrationGraph):
 
     ##OrchestrationNodes: implements OrchestrationGraph interface, that defines signatures of 
-    # methods needed by graph builder orchestration entry graph node.
+    # methods needed by graph builder. Orchestration entry graph node.
 
     def __init__(
         self,

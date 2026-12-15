@@ -1,0 +1,7 @@
+services:
+  routing-harness:
+    build: .
+    env_file: .env
+    stop_signal: SIGINT
+
+    
