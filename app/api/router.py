@@ -8,8 +8,3 @@ api_router.include_router(
     prefix="/health",
     tags = ["health"],
 )
-#api_router.include_router(
-#    telegram.router,
-#    prefix = "/telegram",
-#    tags = ["telegram"],
-#)

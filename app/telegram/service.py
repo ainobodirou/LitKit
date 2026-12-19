@@ -7,9 +7,11 @@ class TelegramBotService:
     def __init__(
             self,
             *,
-            application: Application
+            application: Application,
+            drop_pending_updates: bool,
     ) -> None:
         self._application = application
+        self._drop_pending_updates = drop_pending_updates
 
     async def start(self) -> None:
         updater = self._application.updater
@@ -19,9 +21,14 @@ class TelegramBotService:
                 "Telegram Application has no updater"
             )
         
-        await self._application.initialize()
+        try:
+            await self._application.initialize()
+        except BaseException:
+            # Application.shutdown skips the bot when initialization did not finish.
+            await self._application.bot.shutdown()
+            raise
         await updater.start_polling(
-            drop_pending_updates=True,
+            drop_pending_updates=self._drop_pending_updates,
         )
         await self._application.start()
         bot = self._application.bot
@@ -37,6 +44,3 @@ class TelegramBotService:
             await self._application.stop()
         await self._application.shutdown()
         logger.info("Telegram bot stopped.")
-
-
-    

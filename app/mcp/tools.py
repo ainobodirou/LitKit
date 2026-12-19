@@ -10,4 +10,3 @@ CALENDAR_TOOLS = (
     "update-event",
     "respond-to-event",
 )
-

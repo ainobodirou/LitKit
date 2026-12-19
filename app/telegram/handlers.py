@@ -1,13 +1,17 @@
 import logging 
 from collections.abc import Awaitable, Callable 
 
+from typing import Protocol
+
 from telegram import Update 
 from telegram.constants import ChatAction
 from telegram.ext import ContextTypes
 
-from app.assistant.service import AssistantService 
-
 logger = logging.getLogger(__name__)
+
+class TelegramResponder(Protocol):
+    async def respond(self, *, user_id: str, conversation_id: str, text: str) -> str: ...
+
 
 HandlerCallback = Callable[
     [Update, ContextTypes.DEFAULT_TYPE],
@@ -35,7 +39,7 @@ def create_start_handler(owner_user_id: int) -> HandlerCallback:
     return start
     
 def create_text_handler(
-        assistant: AssistantService,
+        assistant: TelegramResponder,
         owner_user_id: int,
 ):
     async def handle_text(

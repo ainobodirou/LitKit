@@ -7,11 +7,9 @@ from app.context.models.context import RoutingContext
 
 class LayaClassifier:
     def __init__(
-        self, client: httpx.AsyncClient, *, model: str, min_confidence: float
+        self, client: httpx.AsyncClient
     ) -> None:
         self._client = client
-        self._model = model
-        self._min_confidence = min_confidence
 
     async def classify(self, routing_context: RoutingContext) -> LayaOutput:
         questions = {
@@ -33,23 +31,16 @@ class LayaClassifier:
                 "instructions": "Would stored facts or preferences about the user help with this request?",
             },
         }
-        if routing_context.active_tasks:
+        if routing_context.pending_workflow is not None:
             questions["continues_active_task"] = {
                 "type": "noul",
-                "instructions": "Does the latest request continue an active task described in active_tasks?",
+                "instructions": "Does the latest request continue the task described in pending_workflow?",
             }
 
         response = await self._client.post(
             "/v1/systemone",
             json={
-                "model": self._model,
-                "min_confidence": self._min_confidence,
-                "state": {
-                    "current_request": routing_context.current_request,
-                    "recent_messages": routing_context.recent_messages,
-                    "active_tasks": routing_context.active_tasks,
-                    "available_sources": routing_context.available_sources,
-                },
+                "state": routing_context.model_dump(mode="json"),
                 "questions": questions,
             },
             follow_redirects=False,
@@ -63,7 +54,7 @@ class LayaClassifier:
                 "Invalid Laya response payload.", request=response.request
             ) from error
 
-        if routing_context.active_tasks and output.answers.continues_active_task is None:
+        if routing_context.pending_workflow is not None and output.answers.continues_active_task is None:
             raise httpx.DecodingError(
                 "Laya response is missing the requested continuity answer.",
                 request=response.request,

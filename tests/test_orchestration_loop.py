@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
 
@@ -9,14 +9,12 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from app.assistant.graphs.child_factory import ChildFactory
-from app.assistant.graphs.nodes import OrchestrationNodes, TaskConfiguration
-from app.assistant.graphs.orchestrator_state import EvaluationDecision
-from app.assistant.graphs.sub_state import SubgraphState
-from app.assistant.graphs.workflow import build_orchestrator_graph
+from app.assistant.childfactory import ChildFactory
+from app.assistant.graph.nodes import OrchestrationNodes
+from app.assistant.graph.workflow import build_orchestrator_graph
+from app.assistant.models.graph import TaskConfiguration
+from app.assistant.state.orchestrator import EvaluationDecision
 from app.context.models.context import ContextPacket, TaskType
-from app.llm.models import AssistantModels
-from app.llm.types import ModelRole
 
 
 @pytest.fixture
@@ -25,22 +23,19 @@ def run_setup():
     inputs = []
     tool = Mock()
     tool.name = "list-events"
-    extra_tool = Mock()
-    extra_tool.name = "get-freebusy"
 
     @asynccontextmanager
     async def open_tools() -> AsyncIterator[list]:
         owner = asyncio.current_task()
         events.append("opened")
         try:
-            yield [tool, extra_tool]
+            yield [tool]
         finally:
             assert asyncio.current_task() is owner
             events.append("closed")
 
     async def invoke_child(child_input):
-        if state["tools"]:
-            assert events[0] == "opened" and "closed" not in events
+        assert "closed" not in events
         inputs.append(child_input)
         events.append("executed")
         reply = f"Candidate {len(inputs)}"
@@ -50,32 +45,28 @@ def run_setup():
     child.ainvoke = AsyncMock(side_effect=invoke_child)
     factory = Mock(spec=ChildFactory)
     factory.build.return_value = child
-    nodes = OrchestrationNodes(
-        task_registry={
-            TaskType.CALENDAR: TaskConfiguration(
-                ModelRole.SPECIALIST, "Calendar workflow", open_tools
-            )
-        },
-        child_factory=factory,
-    )
+    nodes = OrchestrationNodes(child_factory=factory, soft_token_budget=5_000)
     evaluator = Mock()
     evaluator.evaluate = AsyncMock()
-    models = AssistantModels(
-        supervisor=Mock(),
-        specialist=Mock(),
-        orchestrator=Mock(),
-        distiller=Mock(),
+    configuration = TaskConfiguration(
+        model=Mock(),
+        child_alias="child",
+        review_alias="orchestrator",
+        distiller_alias="distiller",
+        child_temperature=0.3,
+        distiller_temperature=0.3,
+        system_prompt="Calendar workflow",
+        open_tools=open_tools,
+        approved_tool_ids=("list-events",),
     )
     state = {
         "ctx_packet": ContextPacket(
             task_type=TaskType.CALENDAR,
-            model_role="specialist",
             recent_messages=(),
             current_request="What events are scheduled for Friday?",
             memories=(),
         ),
-        "models": models,
-        "tools": ["list-events"],
+        "configuration": configuration,
         "feedback": None,
         "max_attempts": 3,
     }
@@ -98,10 +89,7 @@ async def test_repair_reuses_child_and_tool_session(run_setup):
     result = await graph.ainvoke(state)
 
     factory.build.assert_called_once_with(
-        model=state["models"].specialist,
-        tools=[tool],
-        system_prompt="Calendar workflow",
-        state_schema=SubgraphState,
+        state["configuration"], tools=[tool]
     )
     assert events == ["opened", "executed", "evaluated", "executed", "evaluated", "closed"]
     assert [attempt["feedback"] for attempt in inputs] == [None, "Include the timezone."]
@@ -124,17 +112,11 @@ async def test_child_factory_puts_feedback_in_model_messages_once(run_setup):
     model = FakeListChatModel(
         responses=["First reply", "Corrected reply"], callbacks=[RecordPrompts()]
     )
-    state["models"] = replace(state["models"], specialist=model)
-    state["tools"] = []
-    open_tools = Mock()
-    nodes = OrchestrationNodes(
-        task_registry={
-            TaskType.CALENDAR: TaskConfiguration(
-                ModelRole.SPECIALIST, "Calendar workflow", open_tools
-            )
-        },
-        child_factory=ChildFactory(),
+    open_tools = Mock(return_value=nullcontext([]))
+    state["configuration"] = replace(
+        state["configuration"], model=model, open_tools=open_tools, approved_tool_ids=()
     )
+    nodes = OrchestrationNodes(child_factory=ChildFactory(), soft_token_budget=5_000)
     feedback = "Include the timezone."
     evaluator.evaluate.side_effect = [
         EvaluationDecision("repair", feedback=feedback),
@@ -151,7 +133,7 @@ async def test_child_factory_puts_feedback_in_model_messages_once(run_setup):
     assert all(feedback not in message for message in human_messages[0])
     assert human_messages[1].count(f"Evaluator feedback for this attempt:\n{feedback}") == 1
     assert result["reply"] == "Corrected reply"
-    open_tools.assert_not_called()
+    open_tools.assert_called_once_with()
 
 
 @pytest.mark.asyncio
@@ -197,9 +179,11 @@ async def test_zero_budget_never_builds_a_child(run_setup):
 
 
 @pytest.mark.asyncio
-async def test_empty_tool_list_runs_child_without_opening_calendar(run_setup):
+async def test_child_uses_empty_tool_provider_from_configuration(run_setup):
     state, nodes, evaluator, factory, _, events, _ = run_setup
-    state["tools"] = []
+    state["configuration"] = replace(
+        state["configuration"], open_tools=lambda: nullcontext([]), approved_tool_ids=()
+    )
     evaluator.evaluate.return_value = EvaluationDecision("accept")
 
     result = await build_orchestrator_graph(nodes, evaluator=evaluator).ainvoke(state)
@@ -232,7 +216,7 @@ async def test_confirmed_write_uses_evaluator_reply_without_running_child_again(
     run_setup, content, artifact
 ):
     state, nodes, evaluator, factory, tool, events, _ = run_setup
-    state["tools"] = ["create-event"]
+    state["configuration"] = replace(state["configuration"], approved_tool_ids=("create-event",))
     tool.name = "create-event"
     receipt = ToolMessage(
         name="create-event", tool_call_id="write-1", content=content, artifact=artifact
@@ -261,7 +245,7 @@ async def test_one_unconfirmed_write_blocks_an_attempt_with_multiple_writes(
     run_setup, second_call_id
 ):
     state, nodes, evaluator, factory, tool, _, _ = run_setup
-    state["tools"] = ["create-event"]
+    state["configuration"] = replace(state["configuration"], approved_tool_ids=("create-event",))
     tool.name = "create-event"
     child = factory.build.return_value
     result = calendar_write_messages(
@@ -300,7 +284,7 @@ async def test_uncertain_write_stops_without_retry_or_evaluator(
     run_setup, receipts
 ):
     state, nodes, evaluator, factory, tool, events, _ = run_setup
-    state["tools"] = ["create-event"]
+    state["configuration"] = replace(state["configuration"], approved_tool_ids=("create-event",))
     tool.name = "create-event"
     child = factory.build.return_value
     child.ainvoke = AsyncMock(return_value=calendar_write_messages(*receipts))

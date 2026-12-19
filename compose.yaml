@@ -1,24 +1,7 @@
 services:
-  litellm:
-    image: docker.litellm.ai/berriai/litellm:latest
-    container_name: litkit-litellm
+  routing-harness:
+    build: .
+    env_file: .env
+    stop_signal: SIGINT
 
-    command:
-      - "--config"
-      - "/app/config.yaml"
-
-    ports:
-      - "127.0.0.1:4000:4000"
-
-    volumes:
-      - type: bind
-        source: ./infra/litellm/config.yaml
-        target: /app/config.yaml
-        read_only: true
-        bind:
-          create_host_path: false
-
-    environment:
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
-
-    restart: unless-stopped
+    
