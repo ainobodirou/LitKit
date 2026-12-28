@@ -1,0 +1,20 @@
+# Use the project's pins without installing the local model training stack.
+-c requirements.txt
+duckdb
+fastapi
+google-auth[requests]
+google-auth-oauthlib
+httpx
+langchain
+langchain-core
+langchain-mcp-adapters
+langchain-openai
+langgraph
+mcp
+numpy
+openai
+pydantic
+pydantic-settings
+python-telegram-bot
+requests
+tzdata

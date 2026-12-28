@@ -91,7 +91,10 @@ async def test_unusable_laya_response_falls_back_to_structured_planner(laya_outp
 @pytest.mark.parametrize("reply", ["invalid JSON", '{"plan": null}', '{"task_type": "calendar"}'])
 async def test_llm_router_rejects_malformed_or_invalid_json(reply):
     model = Mock(ainvoke=AsyncMock(return_value=AIMessage(reply)))
-    router = StructuredRequestRouter(model, registered_tasks=tuple(TaskType))
+    classifier = Mock(classify=AsyncMock(return_value=None))
+    router = StructuredRequestRouter(
+        model, classifier, registered_tasks=tuple(TaskType)
+    )
 
     with pytest.raises(ValidationError):
         await router.route(RoutingContext(current_request="What about Friday?"))

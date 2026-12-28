@@ -1,7 +1,21 @@
 services:
   routing-harness:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile
     env_file: .env
+    environment:
+      HARNESS_GOOGLE_CLIENT_FILE: ${HARNESS_GOOGLE_CLIENT_FILE:+/run/secrets/google_client}
+      HARNESS_GOOGLE_TOKEN_FILE: ${HARNESS_GOOGLE_TOKEN_FILE:+/run/secrets/google_token}
+    secrets:
+      - google_client
+      - google_token
     stop_signal: SIGINT
+    stop_grace_period: 30s
 
-    
+# Empty paths keep Calendar disabled. Each unset secret mounts an empty source.
+secrets:
+  google_client:
+    file: ${HARNESS_GOOGLE_CLIENT_FILE:-/dev/null}
+  google_token:
+    file: ${HARNESS_GOOGLE_TOKEN_FILE:-/dev/null}

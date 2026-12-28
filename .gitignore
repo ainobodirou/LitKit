@@ -150,6 +150,12 @@ activemq-data/
 # Environments
 .env
 .envrc
+secrets/
+client_secret*.json
+google-client*.json
+google-credentials*.json
+google-token*.json
+gcp-oauth*.json
 .venv
 env/
 venv/

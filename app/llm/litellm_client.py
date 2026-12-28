@@ -5,6 +5,7 @@ from typing import Any
 import httpx
 
 from app.config import InferenceSettings
+from app.llm.models import ModelRole
 
 
 class LiteLLMClient(httpx.AsyncClient):
@@ -16,16 +17,21 @@ class LiteLLMClient(httpx.AsyncClient):
         *,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        base_url = settings.litellm_base_url.rstrip("/")
+        if not base_url.endswith("/v1"):
+            base_url = f"{base_url}/v1"
+        base_url = f"{base_url}/"
         super().__init__(
-            base_url=settings.litellm_base_url,
+            base_url=base_url,
             headers={"Authorization": f"Bearer {settings.litellm_api_key.get_secret_value()}"},
             timeout=settings.litellm_timeout,
             transport=transport,
         )
         self._aliases = {
-            "orchestrator": settings.litellm_orchestrator_model,
-            "child": settings.litellm_specialist_model,
-            "distiller": settings.litellm_distiller_model,
+            ModelRole.ORCHESTRATOR: settings.litellm_orchestrator_model,
+            ModelRole.SPECIALIST: settings.litellm_specialist_model,
+            ModelRole.DISTILLER: settings.litellm_distiller_model,
+            ModelRole.REVIEWER: settings.litellm_reviewer_model,
         }
         self._completion_url = self.base_url.join("chat/completions")
 

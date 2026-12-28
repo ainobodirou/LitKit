@@ -9,6 +9,7 @@ from pydantic import TypeAdapter
 from app.assistant.prompts import CONTEXT_PLANNER_PROMPT
 from app.config import DEFAULT_LAYA_MIN_CONFIDENCE
 from app.context.classifier import RequestClassifier
+from app.llm.models import ModelRole
 from app.context.models.context import (
     ContextPlan,
     ContextSource,
@@ -29,7 +30,7 @@ class StructuredRequestRouter:
     def __init__(
         self,
         model: BaseChatModel,
-        request_classifier: RequestClassifier | None = None,
+        request_classifier: RequestClassifier,
         *,
         registered_tasks: Collection[TaskType],
         min_confidence: float = DEFAULT_LAYA_MIN_CONFIDENCE,
@@ -43,27 +44,38 @@ class StructuredRequestRouter:
         return await self.classify(routing_context)
 
     async def classify(self, routing_context: RoutingContext) -> ContextPlan | None:
-        if self._request_classifier is None:
-            return await self.route_llm(routing_context)
-
         try:
             output = await self._request_classifier.classify(routing_context)
-        except HTTPError:
+        except HTTPError as error:
+            logger.warning("Laya classification failed: error=%s", type(error).__name__)
             output = None
-
         if output is None:
             logger.info("Laya request failed, trying LiteLLM routing")
             return await self.route_llm(routing_context)
 
         intent = output.answers.intent
         task = next((task for task in self._tasks if task.value == intent.choice), None)
-        if (
-            task is None
-            or intent.abstention == "abstained"
-            or intent.low_confidence
-            or intent.probabilities[intent.choice] < self._min_confidence
-        ):
-            logger.info("Laya intent was unusable, trying LiteLLM routing")
+        selected_probability = intent.probabilities.get(intent.choice)
+        unusable_reasons: list[str] = []
+        if task is None:
+            unusable_reasons.append("unregistered_intent")
+        if intent.abstention == "abstained":
+            unusable_reasons.append("abstained")
+        if intent.low_confidence:
+            unusable_reasons.append("low_confidence_flag")
+        if selected_probability is None or selected_probability < self._min_confidence:
+            unusable_reasons.append("below_threshold")
+        if unusable_reasons:
+            logger.warning(
+                "Laya intent unusable: intent=%s probability=%s threshold=%.3f "
+                "abstention=%s low_confidence=%s reasons=%s; trying LiteLLM routing",
+                intent.choice,
+                selected_probability,
+                self._min_confidence,
+                intent.abstention,
+                intent.low_confidence,
+                ",".join(unusable_reasons),
+            )
             return await self.route_llm(routing_context)
 
         hints = (
@@ -78,7 +90,12 @@ class StructuredRequestRouter:
             and answer.abstention != "abstained"
             and not answer.low_confidence
         )
-        logger.info("Laya route: %s", task.value)
+        logger.info(
+            "Laya route accepted: task=%s probability=%.4f sources=%s",
+            task.value,
+            selected_probability,
+            ",".join(source.value for source in sources) or "none",
+        )
         return ContextPlan(task_type=task, sources=sources)
 
     async def route_llm(self, routing_context: RoutingContext) -> ContextPlan | None:
@@ -89,7 +106,7 @@ class StructuredRequestRouter:
                 SystemMessage(content=prompt),
                 HumanMessage(content=routing_context.model_dump_json()),
             ],
-            model="orchestrator",
+            model=ModelRole.ORCHESTRATOR.value,
         )
         plan = _ROUTING_RESPONSE.validate_json(response.text)
         logger.info("LiteLLM route: %s", plan.task_type.value if plan else "needs clarification")

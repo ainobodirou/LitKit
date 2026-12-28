@@ -21,7 +21,7 @@ Run the health endpoint at `http://127.0.0.1:8001/health`. The pytest suite and 
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8001
 ```
 
-## Telegram routing harness
+## Ephemeral Telegram harness
 
 Set `LITELLM_BASE_URL`, `LITELLM_API_KEY`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_OWNER_USER_ID` in `.env`. Start Laya at `LAYA_BASE_URL` (defaults to `http://127.0.0.1:8000`). Run the harness from the repository root.
 
@@ -29,7 +29,13 @@ Set `LITELLM_BASE_URL`, `LITELLM_API_KEY`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_O
 python -m app.main
 ```
 
-The harness checks Laya and LiteLLM with a sample request on startup and starts Telegram polling. Send the bot a text message to see its route and context hints. The terminal logs show which backend made the decision. Calendar actions, memory retrieval, and workflow execution are outside this harness. Stop it with Ctrl+C.
+The harness registers `general_chat` and `calendar` and compiles the orchestrator graph once per run. It probes Laya and LiteLLM before starting Telegram polling. Stop it with Ctrl+C.
+
+Each message starts a fresh workflow. Laya routes it, with LiteLLM as the fallback. If routing needs clarification, the bot asks directly. Otherwise a child using `LITELLM_SPECIALIST_MODEL` drafts the reply. A separate call to `LITELLM_ORCHESTRATOR_MODEL` reviews every draft. The reviewer can accept it, request a revision, ask for clarification, or block the reply. `WORKFLOW_MAX_ATTEMPTS` defaults to 2, including the first draft. An invalid or unavailable review withholds the draft.
+
+The harness keeps feedback only during the current request. It uses no database, saved history, embeddings, or graph checkpoints. Start it with `docker compose up -d --build`. Leave both `HARNESS_GOOGLE_*` file settings empty for calendar drafts and planning advice without live access.
+
+For private, read-only access to your primary calendar and availability, follow the [Google Calendar setup and home-server deployment guide](docs/google-calendar-harness.md). Set both OAuth file paths in `.env` and use the same Compose command. The harness mounts both files read-only and stops before Telegram polling if the Google startup check fails. The full runtime continues to use its local Node.js MCP server.
 
 ## Inference and assistant settings
 

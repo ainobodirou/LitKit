@@ -1,5 +1,6 @@
 import json
 from contextlib import nullcontext
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -8,11 +9,13 @@ from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 
 from app.assistant.childfactory import ChildFactory
-from app.assistant.models.graph import TaskConfiguration
+from app.assistant.models.task_config import TaskConfiguration
+from app.assistant.policies.calendar import CalendarPolicy
 from app.config import InferenceSettings
 from app.context.models.context import ContextPlan, RoutingContext, TaskType
 from app.llm.litellm_client import LiteLLMClient
 from app.llm.structured_router import StructuredRequestRouter
+from app.llm.models import ModelRole
 
 
 @pytest.fixture
@@ -31,7 +34,7 @@ def proxy_settings():
 @pytest.mark.parametrize(
     ("model_type", "alias"),
     [
-        ("child", "mock-specialist"),
+        ("specialist", "mock-specialist"),
         ("orchestrator", "mock-orchestrator"),
         ("distiller", "mock-distiller"),
     ],
@@ -87,7 +90,7 @@ async def test_gateway_status_error_propagates_after_one_request(proxy_settings,
 
     async with LiteLLMClient(proxy_settings, transport=httpx.MockTransport(handle)) as client:
         with pytest.raises(httpx.HTTPStatusError) as error:
-            await client.chat_completions("child", [])
+            await client.chat_completions("specialist", [])
 
     assert error.value.response.status_code == status
     assert models == ["mock-specialist"]
@@ -119,7 +122,7 @@ async def test_invalid_success_response_raises_decoding_error(proxy_settings):
 
     async with LiteLLMClient(proxy_settings, transport=httpx.MockTransport(handle)) as client:
         with pytest.raises(httpx.DecodingError):
-            await client.chat_completions("child", [])
+            await client.chat_completions("specialist", [])
 
     assert models == ["mock-specialist"]
 
@@ -179,7 +182,10 @@ async def test_shared_model_uses_aliases_for_routing_distillation_and_tool_calls
             max_retries=0,
             use_responses_api=False,
         )
-        router = StructuredRequestRouter(shared_model, registered_tasks=(TaskType.CALENDAR,))
+        classifier = Mock(classify=AsyncMock(return_value=None))
+        router = StructuredRequestRouter(
+            shared_model, classifier, registered_tasks=(TaskType.CALENDAR,)
+        )
         plan = await router.route(RoutingContext(current_request="What's on my calendar?"))
         assert plan == ContextPlan(task_type=TaskType.CALENDAR, sources=())
 
@@ -188,14 +194,15 @@ async def test_shared_model_uses_aliases_for_routing_distillation_and_tool_calls
 
         configuration = TaskConfiguration(
             model=shared_model,
-            child_alias="child",
-            review_alias="orchestrator",
-            distiller_alias="distiller",
+            child=ModelRole.SPECIALIST,
+            reviewer=ModelRole.REVIEWER,
+            distiller=ModelRole.DISTILLER,
             child_temperature=0.3,
             distiller_temperature=0.3,
             system_prompt="Read the fake calendar.",
             open_tools=lambda: nullcontext(()),
             approved_tool_ids=("read_calendar",),
+            workflow_policy=CalendarPolicy(),
         )
         child = ChildFactory().build(configuration, tools=[read_calendar])
         result = await child.ainvoke({"messages": [HumanMessage("Check the calendar.")]})
