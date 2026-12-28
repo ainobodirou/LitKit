@@ -4,6 +4,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
+from app.assistant.prompts import LAYA_QUESTIONS
 from app.config import Settings
 from app.context.classifier import LayaOutput, RequestClassifier
 from app.context.models.context import RoutingContext, TaskType
@@ -134,6 +135,7 @@ async def test_classify_sends_configured_request_and_returns_typed_answers(
         question_types["continues_active_task"] = "noul"
     assert {key: data["type"] for key, data in body["questions"].items()} == question_types
     assert set(body["questions"]["intent"]["criteria"]) == {"general_chat", "calendar", "uncertain"}
+    assert body["questions"]["intent"] == LAYA_QUESTIONS["intent"]
     assert isinstance(output, LayaOutput)
     assert output.answers.intent.choice == "calendar"
     assert output.answers.use_user_memory.low_confidence is True

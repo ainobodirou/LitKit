@@ -3,7 +3,7 @@ from typing import Literal, NotRequired, TypedDict
 
 from langchain_core.messages import ToolCall, ToolMessage
 
-from app.assistant.models.graph import TaskConfiguration
+from app.assistant.models.task_config import TaskConfiguration
 from app.context.models.context import ContextPacket, ContextSource, RecentMessage
 
 
@@ -29,6 +29,8 @@ class ChildOutcome:
     candidate_reply: str
     tool_calls: tuple[ToolCall, ...]
     tool_results: tuple[ToolMessage, ...]
+    available_tool_ids: tuple[str, ...] = ()
+    prior_tool_results: tuple[ToolMessage, ...] = ()
 
 
 @dataclass(frozen=True)

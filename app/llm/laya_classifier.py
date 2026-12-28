@@ -1,8 +1,13 @@
+import logging
+
 import httpx
 from pydantic import ValidationError
 
+from app.assistant.prompts import LAYA_CONTINUES_ACTIVE_TASK_QUESTION, LAYA_QUESTIONS
 from app.context.classifier import LayaOutput
 from app.context.models.context import RoutingContext
+
+logger = logging.getLogger(__name__)
 
 
 class LayaClassifier:
@@ -12,39 +17,19 @@ class LayaClassifier:
         self._client = client
 
     async def classify(self, routing_context: RoutingContext) -> LayaOutput:
-        questions = {
-            "intent": {
-                "type": "choice",
-                "instructions": "Which workflow should handle the latest user request?",
-                "criteria": {
-                    "general_chat": "General conversation or a non-calendar request.",
-                    "calendar": "Read or change the user's calendar or events.",
-                    "uncertain": "The request lacks enough information to pick a workflow.",
-                },
-            },
-            "use_recent_messages": {
-                "type": "noul",
-                "instructions": "Would recent messages help interpret the latest request?",
-            },
-            "use_user_memory": {
-                "type": "noul",
-                "instructions": "Would stored facts or preferences about the user help with this request?",
-            },
-        }
+        questions = dict(LAYA_QUESTIONS)
         if routing_context.pending_workflow is not None:
-            questions["continues_active_task"] = {
-                "type": "noul",
-                "instructions": "Does the latest request continue the task described in pending_workflow?",
-            }
+            questions["continues_active_task"] = LAYA_CONTINUES_ACTIVE_TASK_QUESTION
 
         response = await self._client.post(
-            "/v1/systemone",
+            "/custom-laya/systemone",
             json={
                 "state": routing_context.model_dump(mode="json"),
                 "questions": questions,
             },
             follow_redirects=False,
         )
+        logger.info("Laya response received: status=%s", response.status_code)
         response.raise_for_status()
 
         try:
@@ -59,4 +44,16 @@ class LayaClassifier:
                 "Laya response is missing the requested continuity answer.",
                 request=response.request,
             )
+        intent = output.answers.intent
+        logger.info(
+            "Laya response parsed: model=%s intent=%s probabilities=%s "
+            "abstention=%s low_confidence=%s recent_noul=%.3f memory_noul=%.3f",
+            output.model,
+            intent.choice,
+            {name: round(value, 4) for name, value in intent.probabilities.items()},
+            intent.abstention,
+            intent.low_confidence,
+            output.answers.use_recent_messages.noul,
+            output.answers.use_user_memory.noul,
+        )
         return output

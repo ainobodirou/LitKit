@@ -4,13 +4,15 @@ from collections.abc import Awaitable, Callable
 from typing import Protocol
 
 from telegram import Update 
-from telegram.constants import ChatAction
+from telegram.constants import ChatAction, ChatType
 from telegram.ext import ContextTypes
 
 logger = logging.getLogger(__name__)
 
 class TelegramResponder(Protocol):
-    async def respond(self, *, user_id: str, conversation_id: str, text: str) -> str: ...
+    async def respond(
+        self, *, user_id: str, conversation_id: str, text: str, private_chat: bool = False
+    ) -> str: ...
 
 
 HandlerCallback = Callable[
@@ -64,11 +66,12 @@ def create_text_handler(
         try: 
             response = await assistant.respond(
                 user_id=str(user.id),
-                conversation_id = str(chat.id),
-                text = message.text,
+                conversation_id=str(chat.id),
+                text=message.text,
+                private_chat=getattr(chat, "type", None) == ChatType.PRIVATE,
             )
-        except Exception:
-            logger.exception("Assistant Failed")
+        except Exception as error:
+            logger.error("Assistant failed (%s)", type(error).__name__)
 
             await message.reply_text(
                 "Internal error encountered"

@@ -9,7 +9,6 @@ from fastapi import FastAPI
 from starlette.types import Lifespan
 
 if TYPE_CHECKING:
-    from app.assistant.graph.nodes import OutcomeEvaluator
     from app.config import Settings
 
 
@@ -23,15 +22,15 @@ def _create_app(*, lifespan: Lifespan[FastAPI] | None = None) -> FastAPI:
     return application
 
 
-def create_telegram_app(settings: Settings, *, evaluator: OutcomeEvaluator) -> FastAPI:
+def create_telegram_app(settings: Settings) -> FastAPI:
     from app.bootstrap import create_runtime
-    from app.telegram.app import create_application
+    from app.telegram.app import create_tg_app
     from app.telegram.service import TelegramBotService
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
-        async with create_runtime(settings, evaluator=evaluator) as assistant:
-            application = create_application(
+        async with create_runtime(settings) as assistant:
+            application = create_tg_app(
                 token=settings.telegram_bot_token.get_secret_value(),
                 assistant=assistant,
                 owner_user_id=settings.telegram_owner_user_id,
@@ -61,6 +60,7 @@ def main() -> None:
     from pydantic import ValidationError
 
     from app.config import RoutingSettings
+    from app.mcp.google_oauth import CalendarError
     from app.routing_harness import run_routing_harness
 
     dictConfig(json.loads(Path(__file__).with_name("logging.json").read_text(encoding="utf-8")))
@@ -73,6 +73,8 @@ def main() -> None:
 
     try:
         asyncio.run(run_routing_harness(settings))
+    except CalendarError as error:
+        raise SystemExit(str(error)) from None
     except KeyboardInterrupt:
         logging.getLogger(__name__).info("Routing harness stopped")
 

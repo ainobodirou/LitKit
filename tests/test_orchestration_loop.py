@@ -12,9 +12,11 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from app.assistant.childfactory import ChildFactory
 from app.assistant.graph.nodes import OrchestrationNodes
 from app.assistant.graph.workflow import build_orchestrator_graph
-from app.assistant.models.graph import TaskConfiguration
+from app.assistant.models.task_config import TaskConfiguration
+from app.assistant.policies.calendar import CalendarPolicy
 from app.assistant.state.orchestrator import EvaluationDecision
 from app.context.models.context import ContextPacket, TaskType
+from app.llm.models import ModelRole
 
 
 @pytest.fixture
@@ -50,14 +52,15 @@ def run_setup():
     evaluator.evaluate = AsyncMock()
     configuration = TaskConfiguration(
         model=Mock(),
-        child_alias="child",
-        review_alias="orchestrator",
-        distiller_alias="distiller",
+        child=ModelRole.SPECIALIST,
+        reviewer=ModelRole.REVIEWER,
+        distiller=ModelRole.DISTILLER,
         child_temperature=0.3,
         distiller_temperature=0.3,
         system_prompt="Calendar workflow",
         open_tools=open_tools,
         approved_tool_ids=("list-events",),
+        workflow_policy=CalendarPolicy(),
     )
     state = {
         "ctx_packet": ContextPacket(
@@ -191,6 +194,32 @@ async def test_child_uses_empty_tool_provider_from_configuration(run_setup):
     assert result["reply"] == "Candidate 1"
     assert factory.build.call_args.kwargs["tools"] == []
     assert events == ["executed"]
+
+
+@pytest.mark.asyncio
+async def test_outcome_validation_uses_policy_for_non_calendar_write(run_setup):
+    state, nodes, evaluator, factory, _, _, _ = run_setup
+    state["ctx_packet"] = state["ctx_packet"].model_copy(
+        update={"task_type": TaskType.GENERAL_CHAT}
+    )
+    policy = Mock()
+    policy.write_tool_ids = frozenset({"mutate"})
+    policy.validate_tool_results.return_value = False
+    state["configuration"] = replace(state["configuration"], workflow_policy=policy)
+    factory.build.return_value.ainvoke = AsyncMock(return_value={
+        "messages": [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "mutate", "args": {}, "id": "mutation-1"}],
+            )
+        ]
+    })
+
+    result = await build_orchestrator_graph(nodes, evaluator=evaluator).ainvoke(state)
+
+    assert result["verdict"] == "blocked"
+    policy.validate_tool_results.assert_called_once()
+    evaluator.evaluate.assert_not_awaited()
 
 
 def calendar_write_messages(*receipts):

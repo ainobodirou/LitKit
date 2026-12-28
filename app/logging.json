@@ -18,6 +18,7 @@
   },
   "loggers": {
     "httpx": { "level": "WARNING" },
-    "httpcore": { "level": "WARNING" }
+    "httpcore": { "level": "WARNING" },
+    "mcp": { "level": "CRITICAL" }
   }
 }

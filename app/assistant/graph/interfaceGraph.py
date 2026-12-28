@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from langgraph.runtime import Runtime
 
     from app.assistant.graph.nodes import AttemptRuntime
-    from app.assistant.models.graph import TaskConfiguration
+    from app.assistant.models.task_config import TaskConfiguration
     from app.assistant.state.orchestrator import OrchestratorState
 
 class IOrchestrationGraph(Protocol):

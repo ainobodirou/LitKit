@@ -1,6 +1,8 @@
-.env
-.env.*
-.venv
-.git
-**/__pycache__
-.pytest_cache
+# Only application code, logging and dependency pins belong in the harness image.
+**
+!requirements.txt
+!requirements-harness.txt
+!app/**/*.py
+!app/logging.json
+!scripts/google_auth.py
+**/secrets/

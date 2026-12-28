@@ -18,10 +18,12 @@ class ContextResolver:
         self,
         *,
         router: RequestRouter,
-        embedding_service: EmbeddingService,
+        embedding_service: EmbeddingService | None,
         policies: Mapping[TaskType, TaskContextPolicy],
-        memory_repo: MemoryRepo,
+        memory_repo: MemoryRepo | None,
     ) -> None:
+        if (embedding_service is None) != (memory_repo is None):
+            raise ValueError("Provide both the embedding service and memory repository or neither.")
         self._policies = dict(policies)
         self._router = router
         self._embedding_service = embedding_service
@@ -53,7 +55,12 @@ class ContextResolver:
             recent_messages = routing_context.recent_messages or ()
 
         memories = ()
-        if ContextSource.USER_MEMORY in plan.sources:
+        # A routing hint cannot enable a lookup in a request-only runtime.
+        if (
+            ContextSource.USER_MEMORY in plan.sources
+            and self._embedding_service is not None
+            and self._memory_repo is not None
+        ):
             query_embedding = await self._embedding_service.embed_query(
                 text=routing_context.current_request
             )
@@ -68,5 +75,5 @@ class ContextResolver:
             recent_messages=recent_messages,
             current_request=routing_context.current_request,
             memories=memories,
-            allowed_resources=policy.allowed_sources,
+            allowed_resources=policy.allowed_sources if self._memory_repo is not None else (),
         )

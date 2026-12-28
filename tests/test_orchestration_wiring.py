@@ -14,7 +14,8 @@ from app import bootstrap
 from app.assistant import childfactory
 from app.assistant.childfactory import ChildFactory
 from app.assistant.graph.nodes import RetrievalDecision
-from app.assistant.models.graph import TaskConfiguration
+from app.assistant.models.task_config import TaskConfiguration
+from app.assistant.policies.calendar import CalendarPolicy
 from app.assistant.prompts import CALENDAR_PROMPT, FALLBACK_PROMPT
 from app.assistant.state.orchestrator import EvaluationDecision
 from app.assistant.state.subgraph import SubgraphState
@@ -24,6 +25,7 @@ from app.context.policies import TASK_POLICIES
 from app.main import create_telegram_app
 from app.mcp import client as mcp_client
 from app.mcp.tools import CALENDAR_TOOLS
+from app.llm.models import ModelRole
 from app.storage.duckdb import db as duckdb_database
 from app.telegram import app as telegram_app
 from app.telegram.service import TelegramBotService
@@ -37,14 +39,15 @@ def test_child_factory_forwards_agent_configuration(monkeypatch):
     tools = [Mock()]
     configuration = TaskConfiguration(
         model=model,
-        child_alias="child",
-        review_alias="orchestrator",
-        distiller_alias="distiller",
+        child=ModelRole.SPECIALIST,
+        reviewer=ModelRole.REVIEWER,
+        distiller=ModelRole.DISTILLER,
         child_temperature=0.3,
         distiller_temperature=0.3,
         system_prompt=CALENDAR_PROMPT,
         open_tools=Mock(),
         approved_tool_ids=("list-events",),
+        workflow_policy=CalendarPolicy(),
     )
 
     result = ChildFactory().build(configuration, tools=tools)
@@ -117,6 +120,8 @@ def graph_runtime_dependencies(monkeypatch):
     monkeypatch.setattr(bootstrap, "DuckDBDatabase", Mock())
     monkeypatch.setattr(bootstrap, "DuckDBMemoryRepo", Mock(return_value=repo))
     monkeypatch.setattr(bootstrap, "TextEmbeddingService", Mock(return_value=embedding_service))
+    build_evaluator = Mock(return_value=evaluator)
+    monkeypatch.setattr(bootstrap, "build_evaluator", build_evaluator)
     monkeypatch.setattr(bootstrap, "build_orchestrator_graph", compile_graph)
     monkeypatch.setattr(childfactory, "create_agent", create_agent)
 
@@ -139,6 +144,7 @@ def graph_runtime_dependencies(monkeypatch):
     return SimpleNamespace(
         settings=settings, retrieval=retrieval, model=model,
         evaluator=evaluator, compile_graph=compile_graph, events=events,
+        build_evaluator=build_evaluator,
         open_session=open_session, load_mcp_tools=load_mcp_tools, session=session,
         calendar_tools=calendar_tools, create_agent=create_agent, child=child,
         repo=repo, memory=memory, laya_client=laya_client,
@@ -149,17 +155,17 @@ def graph_runtime_dependencies(monkeypatch):
 def telegram_host(graph_runtime_dependencies, monkeypatch):
     dependencies = graph_runtime_dependencies
     host = SimpleNamespace(start=AsyncMock(), stop=AsyncMock())
-    build_application = telegram_app.create_application
+    build_application = telegram_app.create_tg_app
 
-    def create_application(**kwargs):
+    def create_tg_app(**kwargs):
         host.assistant = kwargs["assistant"]
         host.application = build_application(**kwargs)
         return host.application
 
-    monkeypatch.setattr(telegram_app, "create_application", create_application)
+    monkeypatch.setattr(telegram_app, "create_tg_app", create_tg_app)
     monkeypatch.setattr(TelegramBotService, "start", host.start)
     monkeypatch.setattr(TelegramBotService, "stop", host.stop)
-    host.app = create_telegram_app(dependencies.settings, evaluator=dependencies.evaluator)
+    host.app = create_telegram_app(dependencies.settings)
     return host
 
 
@@ -190,7 +196,7 @@ async def test_missing_workflow_policy_fails_before_opening_db(graph_runtime_dep
     monkeypatch.delitem(TASK_POLICIES, TaskType.CALENDAR)
 
     with pytest.raises(ValueError, match="Missing context policies.*calendar"):
-        async with bootstrap.create_runtime(dependencies.settings, evaluator=dependencies.evaluator):
+        async with bootstrap.create_runtime(dependencies.settings):
             pytest.fail("Runtime started without a context policy")
 
     bootstrap.DuckDBDatabase.assert_not_called()
@@ -199,7 +205,7 @@ async def test_missing_workflow_policy_fails_before_opening_db(graph_runtime_dep
 @pytest.mark.asyncio
 async def test_calendar_provider_yields_only_registered_tools(graph_runtime_dependencies):
     dependencies = graph_runtime_dependencies
-    async with bootstrap.create_runtime(dependencies.settings, evaluator=dependencies.evaluator) as assistant:
+    async with bootstrap.create_runtime(dependencies.settings) as assistant:
         configuration = assistant._task_registry[TaskType.CALENDAR]
         dependencies.open_session.assert_not_called()
         async with configuration.open_tools() as tools:
@@ -227,15 +233,18 @@ async def test_telegram_routes_through_registry_and_graph(
     async with telegram_host.app.router.lifespan_context(telegram_host.app):
         assistant = telegram_host.assistant
         dependencies.compile_graph.assert_called_once_with(ANY, evaluator=dependencies.evaluator)
+        dependencies.build_evaluator.assert_called_once_with(dependencies.settings, dependencies.model)
         dependencies.open_session.assert_not_called()
         registry = assistant._task_registry
         bootstrap.ChatOpenAI.assert_called_once()
         model_options = bootstrap.ChatOpenAI.call_args.kwargs
         assert model_options["timeout"].read == 23.0
         assert model_options["max_retries"] == 1
-        dependencies.laya_client.assert_called_once_with(
-            base_url=dependencies.settings.laya_base_url, timeout=2.5
-        )
+        dependencies.laya_client.assert_called_once()
+        laya_options = dependencies.laya_client.call_args.kwargs
+        assert laya_options["base_url"] == dependencies.settings.litellm_base_url
+        assert laya_options["timeout"] == 2.5
+        assert laya_options["headers"]["Authorization"] == "Bearer unused"
         bootstrap.TextEmbeddingService.assert_called_once_with(model_name="configured-embedding-model")
         nodes = dependencies.compile_graph.call_args.args[0]
         assert nodes._soft_token_budget == 2_000

@@ -19,6 +19,32 @@ def test_policies_for_tasks_only_returns_registered_task_policies():
     assert policies[TaskType.GENERAL_CHAT].allowed_sources == TASK_POLICIES[TaskType.GENERAL_CHAT].allowed_sources
 
 
+@pytest.mark.asyncio
+async def test_resolver_without_storage_keeps_policy_checks_and_disables_lookups():
+    router = Mock(spec=RequestRouter)
+    resolver = ContextResolver(
+        router=router,
+        policies=policies_for_tasks(TASK_POLICIES, max_memories=0),
+        embedding_service=None,
+        memory_repo=None,
+    )
+    context = RoutingContext(current_request="What did I say?")
+    router.route.return_value = ContextPlan(
+        task_type=TaskType.GENERAL_CHAT,
+        sources=(ContextSource.USER_MEMORY, ContextSource.RECENT_MESSAGES),
+    )
+    packet = await resolver.resolve(context)
+    assert packet is not None
+    assert packet.current_request == context.current_request
+    assert packet.memories == packet.recent_messages == packet.allowed_resources == ()
+
+    router.route.return_value = ContextPlan(
+        task_type=TaskType.GENERAL_CHAT, sources=(ContextSource.EXTERNAL_STATE,)
+    )
+    with pytest.raises(ValueError, match="out of task scope"):
+        await resolver.resolve(context)
+
+
 @pytest.fixture
 def context_dependencies():
     router = Mock(spec=RequestRouter)

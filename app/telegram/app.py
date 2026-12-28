@@ -25,7 +25,7 @@ async def handle_error(
         exc_info=context.error,
     )
 
-def create_application(*, token:str, assistant: TelegramResponder, owner_user_id: int | None) -> Application:
+def create_tg_app(*, token:str, assistant: TelegramResponder, owner_user_id: int | None) -> Application:
     application = (
         Application.builder()
         .token(token)

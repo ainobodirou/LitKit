@@ -7,7 +7,7 @@ from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
 
-from app.assistant.models.graph import TaskConfiguration
+from app.assistant.models.task_config import TaskConfiguration
 from app.assistant.state.subgraph import SubgraphState
 
 
@@ -40,14 +40,15 @@ class ChildFactory:
         ) -> ModelResponse:
             return await handler(request.override(model_settings={
                 **request.model_settings,
-                "model": configuration.child_alias,
+                "model": configuration.child.value,
                 "temperature": configuration.child_temperature,
             }))
 
+        prompt = configuration.system_prompt
         return create_agent(
             model=configuration.model,
             tools=tools,
-            system_prompt=configuration.system_prompt,
+            system_prompt=prompt() if callable(prompt) else prompt,
             state_schema=state_schema,
             middleware=[include_feedback, use_child_alias],
         )

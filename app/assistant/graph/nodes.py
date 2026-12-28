@@ -1,5 +1,5 @@
 import json
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, replace
 from typing import Literal, Protocol
@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from app.assistant.state.subgraph import SubgraphState
 from app.assistant.graph.interfaceGraph import IOrchestrationGraph
 from app.assistant.childfactory import ChildFactory
-from app.assistant.models.graph import TaskConfiguration
+from app.assistant.models.task_config import TaskConfiguration
 from app.assistant.state.orchestrator import (
     ChildOutcome,
     EvaluationDecision,
@@ -21,11 +21,9 @@ from app.assistant.state.orchestrator import (
     RetrievedContext,
 )
 from app.assistant.prompts import CONTEXT_DISTILLATION_PROMPT, RETRIEVAL_DECISION_PROMPT
-from app.context.models.context import ContextSource, TaskType
+from app.context.models.context import ContextSource
 
 ESTIMATED_BYTES_PER_TOKEN = 4
-CALENDAR_WRITE_TOOLS = frozenset({"create-event", "update-event", "respond-to-event"})
-
 ##Retrieval decision class for deciding on current context distillation
 ##Has only 1 consumer: exceeds_budget 
 
@@ -57,7 +55,7 @@ async def _compact_text(
             SystemMessage(content=CONTEXT_DISTILLATION_PROMPT),
             HumanMessage(content=payload),
         ],
-        model=configuration.distiller_alias,
+        model=configuration.distiller.value,
         temperature=configuration.distiller_temperature,
     )
     compacted = response.text.strip()
@@ -78,45 +76,6 @@ class OutcomeEvaluator(Protocol):
 class AttemptRuntime:
     child: CompiledStateGraph
     evaluator: OutcomeEvaluator
-
-
-def _confirms_calendar_write(result: ToolMessage) -> bool:
-    if result.status != "success":
-        return False
-
-    payload = None
-    if isinstance(result.artifact, Mapping):
-        payload = result.artifact.get("structured_content")
-    if payload is None:
-        try:
-            payload = json.loads(result.text)
-        except json.JSONDecodeError:
-            return False
-    if not isinstance(payload, Mapping) or payload.get("error"):
-        return False
-    if payload.get("success") is False:
-        return False
-    event = payload.get("event")
-    event_id = event.get("id") if isinstance(event, Mapping) else None
-    return isinstance(event_id, str) and bool(event_id.strip())
-
-
-def _all_calendar_writes_confirmed(
-    calls: Sequence[ToolCall], results: Sequence[ToolMessage]
-) -> bool:
-    seen_ids: set[str] = set()
-    for call in calls:
-        call_id = call.get("id")
-        if not call_id or call_id in seen_ids:
-            return False
-        seen_ids.add(call_id)
-        matches = [result for result in results if result.tool_call_id == call_id]
-        if len(matches) != 1:
-            return False
-        result = matches[0]
-        if result.name not in (None, call["name"]) or not _confirms_calendar_write(result):
-            return False
-    return True
 
 
 class OrchestrationNodes(IOrchestrationGraph):
@@ -159,7 +118,7 @@ class OrchestrationNodes(IOrchestrationGraph):
                     )
                 ),
             ],
-            model=configuration.review_alias,
+            model=configuration.reviewer.value,
         )
         decision = RetrievalDecision.model_validate(response)
         if decision.action == "skip":
@@ -237,11 +196,13 @@ class OrchestrationNodes(IOrchestrationGraph):
         if prepared.retrieved_context:
             sections.append(f"Retrieved context:\n{prepared.retrieved_context.text}")
         previous = state.get("outcome")
+        receipts = ()
         if previous:
             sections.append(f"Previous candidate reply:\n{previous.candidate_reply}")
-            if previous.tool_results:
+            receipts = previous.prior_tool_results + previous.tool_results
+            if receipts:
                 results = "\n".join(
-                    f"{receipt.name}: {receipt.text}" for receipt in previous.tool_results
+                    f"{receipt.name}: {receipt.text}" for receipt in receipts
                 )
                 sections.append(f"Previous tool results:\n{results}")
 
@@ -272,6 +233,8 @@ class OrchestrationNodes(IOrchestrationGraph):
             tool_results=tuple(
                 message for message in messages if isinstance(message, ToolMessage)
             ),
+            available_tool_ids=prepared.tool_ids,
+            prior_tool_results=receipts,
         )
         return {"outcome": outcome, "max_attempts": state["max_attempts"] - 1}
 
@@ -280,14 +243,17 @@ class OrchestrationNodes(IOrchestrationGraph):
     ) -> dict[str, object]:
         outcome = state["outcome"]
         packet = state["ctx_packet"]
-        write_calls = [
+        configuration = state["configuration"]
+        write_calls = tuple(
             call for call in outcome.tool_calls
-            if packet.task_type == TaskType.CALENDAR and call["name"] in CALENDAR_WRITE_TOOLS
-        ]
-        if not _all_calendar_writes_confirmed(write_calls, outcome.tool_results):
+            if call.get("name") in configuration.workflow_policy.write_tool_ids
+        )
+        if write_calls and not configuration.workflow_policy.validate_tool_results(
+            write_calls, outcome.tool_results
+        ):
             return {
                 "verdict": "blocked",
-                "reply": "I couldn't confirm the calendar change. Check your calendar before trying again.",
+                "reply": "I couldn't confirm the requested tool change. Check the result before trying again.",
             }
 
         decision = await runtime.context.evaluator.evaluate(
@@ -303,13 +269,15 @@ class OrchestrationNodes(IOrchestrationGraph):
             update["feedback"] = decision.feedback
 
         if decision.verdict == "repair":
-            if write_calls:
+            if not configuration.workflow_policy.allow_retry(
+                decision=decision, outcome=outcome
+            ):
                 if decision.reply and decision.reply.strip():
                     update.update(verdict="accept", reply=decision.reply)
                 else:
                     update.update(
                         verdict="blocked",
-                        reply="The calendar change completed, but I couldn't produce a verified summary.",
+                        reply="The requested change completed, but I couldn't produce a verified summary.",
                     )
             elif state["max_attempts"] == 0:
                 update.update(

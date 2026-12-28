@@ -9,7 +9,9 @@ from pydantic import ValidationError
 
 from app.assistant.childfactory import ChildFactory
 from app.assistant.graph.nodes import OrchestrationNodes
-from app.assistant.models.graph import TaskConfiguration
+from app.assistant.models.task_config import TaskConfiguration
+from app.assistant.policies.calendar import CalendarPolicy
+from app.llm.models import ModelRole
 from app.assistant.state.orchestrator import PreparedContext, RetrievedContext
 from app.context.models.context import ContextPacket, ContextPlan, ContextSource, Memory, RoutingContext, TaskType
 from app.context.policies import TASK_POLICIES
@@ -36,14 +38,15 @@ def state():
         ),
         "configuration": TaskConfiguration(
             model=model,
-            child_alias="child",
-            review_alias="orchestrator",
-            distiller_alias="distiller",
+            child=ModelRole.SPECIALIST,
+            reviewer=ModelRole.REVIEWER,
+            distiller=ModelRole.DISTILLER,
             child_temperature=0.3,
             distiller_temperature=0.3,
             system_prompt="Calendar workflow",
             open_tools=Mock(),
             approved_tool_ids=(),
+            workflow_policy=CalendarPolicy(),
         ),
         "max_attempts": 2,
     }
@@ -65,7 +68,7 @@ async def test_review_sends_packet_fields_and_honors_skip(nodes, state):
     nodes.retrieve_helper = AsyncMock()
 
     assert await nodes.review_and_retrieve(state) == {}
-    assert planner.ainvoke.await_args.kwargs == {"model": "orchestrator"}
+    assert planner.ainvoke.await_args.kwargs == {"model": "reviewer"}
 
     system, request = planner.ainvoke.await_args.args[0]
     assert "lookup" in system.content
